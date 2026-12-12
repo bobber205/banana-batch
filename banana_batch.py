@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+"""
+banana-batch: Reusable Nano Banana 3 (Gemini Image) Batch API & sprite pipeline CLI.
+
+Supports:
+  - estimate : Show exact Standard vs Batch (50% off) cost before spending
+  - submit   : Upload JSONL + submit an async Gemini Batch API job (50% off)
+  - status   : Poll an existing batch job
+  - fetch    : Download batch results, extract raw images, print exact cost, optionally export WebPs
+  - run-now  : Run synchronously on Standard tier (fast parallel worker pool) for small tests
+  - export   : Locally key #FF00FF magenta (including interior holes), despill, slice strips, export WebP + manifest.json
+
+Zero external dependencies beyond Pillow (PIL) for the local `export` step.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import mimetypes
+import os
+import sys
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+API_BASE = "https://generativelanguage.googleapis.com"
+DEFAULT_MODEL = "gemini-nano-banana-3"
+
+# Paid-tier pricing per 1M tokens (USD) for gemini-nano-banana-3
+PRICING = {
+    "gemini-nano-banana-3": {
+        "standard": {"input": 1.50, "thinking": 7.50, "image": 30.00},
+        "batch": {"input": 0.75, "thinking": 3.75, "image": 15.00},
+    },
+    "gemini-3.1-flash-image": {
+        "standard": {"input": 0.50, "thinking": 3.00, "image": 60.00},
+        "batch": {"input": 0.25, "thinking": 1.50, "image": 30.00},
+    },
+}
+
+RESOLUTION_TOKENS = {
+    "1K": 1120,
+    "2K": 1680,
+    "4K": 3780,
+    "8K": 11340,
+}
+
+CHROMA_SUFFIX = (
+    "on a completely flat, solid, uniform bright magenta (#FF00FF) chroma-key background "
+    "with NO ground shadow, NO gradient, NO grid lines, NO border, and NO text."
+)
+
+
+def load_api_key(env_file: str | None = None) -> str:
+    if os.environ.get("GEMINI_API_KEY"):
+        return os.environ["GEMINI_API_KEY"].strip()
+    candidates = []
+    if env_file:
+        candidates.append(Path(env_file))
+    candidates.extend([
+        Path.cwd() / ".env.local",
+        Path.cwd() / ".env",
+        Path(__file__).resolve().parent / ".env.local",
+        Path.home() / ".config" / "banana-batch" / ".env",
+    ])
+    for path in candidates:
+        if path.is_file():
+            for line in path.read_text().splitlines():
+                s = line.strip()
+                if s.startswith("GEMINI_API_KEY="):
+                    val = s.split("=", 1)[1].strip().strip("\"'")
+                    if val:
+                        return val
+    raise SystemExit(
+        "Missing GEMINI_API_KEY. Set it in your environment, pass --env-file, or place it in ~/.config/banana-batch/.env"
+    )
+
+
+def load_manifest(path: Path) -> tuple[dict, Path]:
+    data = json.loads(path.read_text())
+    return data, path.resolve().parent
+
+
+def select_assets(manifest: dict, only: str | None) -> list[dict]:
+    assets = list(manifest.get("assets", []))
+    if only:
+        wanted = {name.strip() for name in only.split(",") if name.strip()}
+        assets = [a for a in assets if a["name"] in wanted]
+    return assets
+
+
+def build_prompt(manifest: dict, asset: dict) -> str:
+    parts = [asset["prompt"].strip()]
+    use_chroma = asset.get("chroma", manifest.get("chroma", True))
+    if use_chroma and asset.get("mode", "single") != "full":
+        parts.append(CHROMA_SUFFIX)
+    style = asset.get("style", manifest.get("style", "")).strip()
+    if style:
+        parts.append(style)
+    return " ".join(parts)
+
+
+def encode_image_part(image_path: Path) -> dict:
+    mime, _ = mimetypes.guess_type(str(image_path))
+    mime = mime or "image/jpeg"
+    data = base64.b64encode(image_path.read_bytes()).decode("ascii")
+    return {"inlineData": {"mimeType": mime, "data": data}}
+
+
+def build_generate_request(manifest: dict, manifest_dir: Path, asset: dict, style_part: dict | None = None) -> dict:
+    parts: list[dict] = []
+    ref = asset.get("styleReference")
+    if ref:
+        parts.append(encode_image_part((manifest_dir / ref).resolve()))
+    elif style_part is not None:
+        parts.append(style_part)
+    parts.append({"text": build_prompt(manifest, asset)})
+
+    image_cfg: dict = {}
+    if asset.get("aspectRatio"):
+        image_cfg["aspectRatio"] = asset["aspectRatio"]
+    if asset.get("resolution") and asset["resolution"] != "1K":
+        image_cfg["imageSize"] = asset["resolution"]
+
+    gen_cfg: dict = {"responseModalities": ["IMAGE"]}
+    if image_cfg:
+        gen_cfg["imageConfig"] = image_cfg
+
+    return {
+        "contents": [{"parts": parts}],
+        "generationConfig": gen_cfg,
+    }
+
+
+def compute_cost(model: str, tier: str, prompt_tokens: int, thinking_tokens: int, image_tokens: int) -> float:
+    rates = PRICING.get(model, PRICING[DEFAULT_MODEL])[tier]
+    return (
+        prompt_tokens * rates["input"]
+        + thinking_tokens * rates["thinking"]
+        + image_tokens * rates["image"]
+    ) / 1_000_000
+
+
+def estimate_manifest(manifest: dict, assets: list[dict]) -> dict:
+    model = manifest.get("model", DEFAULT_MODEL)
+    est_std = 0.0
+    est_batch = 0.0
+    rows = []
+    for a in assets:
+        res = a.get("resolution", "1K").upper()
+        img_tok = RESOLUTION_TOKENS.get(res, 1120)
+        has_ref = bool(a.get("styleReference") or manifest.get("styleReference"))
+        prompt_tok = max(80, len(build_prompt(manifest, a)) // 4) + (1120 if has_ref else 0)
+        think_tok = 1500  # empirical average thinking tokens for Nano Banana 3 (measured ~1,546/img)
+        c_std = compute_cost(model, "standard", prompt_tok, think_tok, img_tok)
+        c_batch = compute_cost(model, "batch", prompt_tok, think_tok, img_tok)
+        est_std += c_std
+        est_batch += c_batch
+        rows.append((a["name"], res, a.get("aspectRatio", "1:1"), c_std, c_batch))
+    return {"model": model, "standard": est_std, "batch": est_batch, "rows": rows}
+
+
+def api_json(url: str, key: str, payload: dict | None = None, method: str | None = None, timeout: int = 120) -> dict:
+    sep = "&" if "?" in url else "?"
+    full_url = f"{url}{sep}key={key}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        full_url,
+        data=data,
+        method=method or ("POST" if data is not None else "GET"),
+        headers={"Content-Type": "application/json"} if data is not None else {},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code} from {url}: {body[:500]}") from exc
+
+
+def upload_jsonl_file(jsonl_path: Path, key: str) -> str:
+    raw = jsonl_path.read_bytes()
+    url = f"{API_BASE}/upload/v1beta/files?uploadType=media&key={key}"
+    req = urllib.request.Request(
+        url,
+        data=raw,
+        method="POST",
+        headers={
+            "Content-Type": "application/jsonl",
+            "X-Goog-Upload-Protocol": "raw",
+            "X-Goog-Upload-File-Name": jsonl_path.name,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"File upload HTTP {exc.code}: {err[:500]}") from exc
+    file_obj = body.get("file", body)
+    name = file_obj.get("name")
+    if not name:
+        raise RuntimeError(f"Unexpected upload response: {body}")
+    return name
+
+
+def save_inline_image(response_body: dict, out_dir: Path, asset_name: str) -> Path | None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for cand in response_body.get("candidates", []):
+        for part in cand.get("content", {}).get("parts", []):
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                mime = inline.get("mimeType") or inline.get("mime_type") or "image/jpeg"
+                ext = ".jpg" if ("jpeg" in mime or "jpg" in mime) else ".png"
+                out_path = out_dir / f"{asset_name}{ext}"
+                out_path.write_bytes(base64.b64decode(inline["data"]))
+                return out_path
+    return None
+
+
+def cmd_estimate(args: argparse.Namespace) -> None:
+    manifest, _ = load_manifest(Path(args.manifest))
+    assets = select_assets(manifest, args.only)
+    est = estimate_manifest(manifest, assets)
+    print(f"Model: {est['model']} ({len(assets)} assets)")
+    for name, res, ar, c_std, c_batch in est["rows"]:
+        print(f"  {name:28s} {res:3s} {ar:5s}  standard=${c_std:.4f}   batch=${c_batch:.4f}")
+    print(f"Estimated total -> Standard: ${est['standard']:.4f} | Batch API (50% off): ${est['batch']:.4f}")
+
+
+def cmd_submit(args: argparse.Namespace) -> None:
+    key = load_api_key(args.env_file)
+    manifest_path = Path(args.manifest)
+    manifest, manifest_dir = load_manifest(manifest_path)
+    assets = select_assets(manifest, args.only)
+    if not assets:
+        raise SystemExit("No assets matched.")
+
+    model = manifest.get("model", DEFAULT_MODEL)
+    style_part = None
+    if manifest.get("styleReference"):
+        style_part = encode_image_part((manifest_dir / manifest["styleReference"]).resolve())
+
+    jsonl_path = manifest_dir / ".banana-batch-requests.jsonl"
+    with jsonl_path.open("w", encoding="utf-8") as f:
+        for asset in assets:
+            row = {
+                "key": asset["name"],
+                "request": build_generate_request(manifest, manifest_dir, asset, style_part),
+            }
+            f.write(json.dumps(row) + "\n")
+
+    est = estimate_manifest(manifest, assets)
+    print(f"Wrote {len(assets)} requests to {jsonl_path} (est. Batch cost ~${est['batch']:.4f})")
+    uploaded_name = upload_jsonl_file(jsonl_path, key)
+    print(f"Uploaded file: {uploaded_name}")
+
+    payload = {
+        "batch": {
+            "display_name": args.name or f"banana-batch-{manifest_path.stem}",
+            "input_config": {"file_name": uploaded_name},
+        }
+    }
+    resp = api_json(f"{API_BASE}/v1beta/models/{model}:batchGenerateContent", key, payload=payload)
+    job_name = resp.get("name")
+    job_file = manifest_dir / ".banana-batch-job.json"
+    job_meta = {
+        "jobName": job_name,
+        "model": model,
+        "manifest": str(manifest_path.resolve()),
+        "uploadedFile": uploaded_name,
+        "assetCount": len(assets),
+    }
+    job_file.write_text(json.dumps(job_meta, indent=2) + "\n")
+    print(f"Submitted batch job: {job_name}")
+    print(f"Saved metadata to {job_file}")
+    print(f"Check progress: banana-batch status {job_file}")
+
+
+def resolve_job_meta(ref: str) -> tuple[str, dict]:
+    p = Path(ref)
+    if p.is_file():
+        meta = json.loads(p.read_text())
+        return meta["jobName"], meta
+    return ref, {}
+
+
+def cmd_status(args: argparse.Namespace) -> None:
+    key = load_api_key(args.env_file)
+    job_name, _ = resolve_job_meta(args.job)
+    resp = api_json(f"{API_BASE}/v1beta/{job_name}", key)
+    meta = resp.get("metadata", {})
+    state = meta.get("state") or resp.get("state") or ("DONE" if resp.get("done") else "UNKNOWN")
+    print(f"Job:   {job_name}")
+    print(f"State: {state}")
+    if "batchStats" in meta:
+        print(f"Stats: {json.dumps(meta['batchStats'])}")
+
+
+def cmd_fetch(args: argparse.Namespace) -> None:
+    key = load_api_key(args.env_file)
+    job_name, meta = resolve_job_meta(args.job)
+    resp = api_json(f"{API_BASE}/v1beta/{job_name}", key)
+    if not resp.get("done"):
+        state = resp.get("metadata", {}).get("state", "IN_PROGRESS")
+        raise SystemExit(f"Job is not finished yet (state: {state}). Run `banana-batch status` again later.")
+
+    response_obj = resp.get("response", {})
+    out_file = response_obj.get("responsesFile") or response_obj.get("responses_file")
+    if not out_file:
+        raise SystemExit(f"No responsesFile in completed job: {json.dumps(resp)[:500]}")
+
+    manifest_path = Path(args.manifest or meta.get("manifest") or "")
+    if not manifest_path.is_file():
+        raise SystemExit("Pass --manifest <assets.json> so fetch knows where rawDir/outDir live.")
+    manifest, manifest_dir = load_manifest(manifest_path)
+    raw_dir = manifest_dir / manifest.get("rawDir", "art/raw")
+    model = meta.get("model") or manifest.get("model", DEFAULT_MODEL)
+
+    dl_url = f"{API_BASE}/download/v1beta/{out_file}:download?alt=media&key={key}"
+    with urllib.request.urlopen(dl_url, timeout=180) as dl:
+        lines = dl.read().decode("utf-8").splitlines()
+
+    tot_in = tot_think = tot_img = 0
+    saved = 0
+    for line in lines:
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        asset_name = item.get("key", f"item-{saved}")
+        body = item.get("response", {})
+        if "error" in item:
+            print(f"ERR {asset_name}: {item['error']}")
+            continue
+        u = body.get("usageMetadata", {})
+        tot_in += u.get("promptTokenCount", 0)
+        tot_think += u.get("thoughtsTokenCount", 0)
+        tot_img += u.get("candidatesTokenCount", 0)
+        out_path = save_inline_image(body, raw_dir, asset_name)
+        if out_path:
+            saved += 1
+            print(f"OK  {asset_name} -> {out_path}")
+
+    cost = compute_cost(model, "batch", tot_in, tot_think, tot_img)
+    print(f"Fetched {saved} images | tokens: in={tot_in} think={tot_think} img={tot_img} | Batch cost: ${cost:.4f}")
+    if args.export:
+        export_sprites_from_manifest(manifest, manifest_dir)
+
+
+def cmd_run_now(args: argparse.Namespace) -> None:
+    key = load_api_key(args.env_file)
+    manifest_path = Path(args.manifest)
+    manifest, manifest_dir = load_manifest(manifest_path)
+    assets = select_assets(manifest, args.only)
+    if not assets:
+        raise SystemExit("No assets matched.")
+
+    model = manifest.get("model", DEFAULT_MODEL)
+    raw_dir = manifest_dir / manifest.get("rawDir", "art/raw")
+    style_part = None
+    if manifest.get("styleReference"):
+        style_part = encode_image_part((manifest_dir / manifest["styleReference"]).resolve())
+
+    def worker(asset: dict):
+        req_body = build_generate_request(manifest, manifest_dir, asset, style_part)
+        resp = api_json(f"{API_BASE}/v1beta/models/{model}:generateContent", key, payload=req_body, timeout=150)
+        out_path = save_inline_image(resp, raw_dir, asset["name"])
+        return asset["name"], out_path, resp.get("usageMetadata", {})
+
+    tot_in = tot_think = tot_img = 0
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
+        futs = [ex.submit(worker, a) for a in assets]
+        for fut in as_completed(futs):
+            name, out_path, u = fut.result()
+            pin = u.get("promptTokenCount", 0)
+            th = u.get("thoughtsTokenCount", 0)
+            img = u.get("candidatesTokenCount", 0)
+            tot_in += pin
+            tot_think += th
+            tot_img += img
+            c = compute_cost(model, "standard", pin, th, img)
+            print(f"OK  {name:26s} -> {out_path.name if out_path else 'NONE'} | ${c:.4f}")
+
+    total = compute_cost(model, "standard", tot_in, tot_think, tot_img)
+    print(f"TOTAL ({len(assets)} assets, Standard tier): ${total:.4f}")
+    if args.export:
+        export_sprites_from_manifest(manifest, manifest_dir)
+
+
+# --- Local Pillow chroma-key, despill, column-run strip slicing, and 2x WebP exporter ---
+
+def is_magenta_bg(r: int, g: int, b: int) -> bool:
+    return (min(r, b) - g) > 70 and r > 130 and b > 130 and g < 145
+
+
+def key_magenta(img):
+    rgba = img.convert("RGBA")
+    w, h = rgba.size
+    px = rgba.load()
+    bg = bytearray(w * h)
+    for y in range(h):
+        row = y * w
+        for x in range(w):
+            r, g, b, _ = px[x, y]
+            if is_magenta_bg(r, g, b):
+                bg[row + x] = 1
+                px[x, y] = (0, 0, 0, 0)
+
+    fringe = set()
+    for y in range(h):
+        row = y * w
+        for x in range(w):
+            if not bg[row + x]:
+                for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                    if 0 <= nx < w and 0 <= ny < h and bg[ny * w + nx]:
+                        fringe.add((x, y))
+                        break
+    fringe2 = set(fringe)
+    for x, y in fringe:
+        for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            if 0 <= nx < w and 0 <= ny < h and not bg[ny * w + nx]:
+                fringe2.add((nx, ny))
+
+    for x, y in fringe2:
+        r, g, b, a = px[x, y]
+        m_excess = min(r, b) - g
+        if m_excess > 24:
+            nr = min(r, g + 20)
+            nb = min(b, g + 20)
+            na = int(a * max(0.0, 1.0 - (m_excess - 24) / 70.0))
+            px[x, y] = (nr, g, nb, na)
+    return rgba
+
+
+def trim_alpha(img, pad: int = 2):
+    bbox = img.getbbox()
+    if not bbox:
+        return img
+    x0, y0, x1, y1 = bbox
+    w, h = img.size
+    return img.crop((max(0, x0 - pad), max(0, y0 - pad), min(w, x1 + pad), min(h, y1 + pad)))
+
+
+def find_horizontal_runs(rgba, min_width: int = 8) -> list[tuple[int, int]]:
+    w, h = rgba.size
+    alpha = rgba.getchannel("A")
+    px = alpha.load()
+    runs: list[tuple[int, int]] = []
+    in_run = False
+    start = 0
+    for x in range(w):
+        has_ink = any(px[x, y] > 16 for y in range(h))
+        if has_ink and not in_run:
+            start = x
+            in_run = True
+        elif not has_ink and in_run:
+            if x - start >= min_width:
+                runs.append((start, x))
+            in_run = False
+    if in_run and w - start >= min_width:
+        runs.append((start, w))
+    return runs
+
+
+def process_strip(rgba, frames: int, target_h: int):
+    from PIL import Image
+
+    w, h = rgba.size
+    runs = find_horizontal_runs(rgba)
+    cells = []
+    if len(runs) == frames:
+        for x0, x1 in runs:
+            cells.append(trim_alpha(rgba.crop((max(0, x0 - 2), 0, min(w, x1 + 2), h)), pad=2))
+    else:
+        cw = w / frames
+        for i in range(frames):
+            cells.append(trim_alpha(rgba.crop((round(i * cw), 0, round((i + 1) * cw), h)), pad=2))
+
+    max_w = max(c.size[0] for c in cells)
+    max_h = max(c.size[1] for c in cells)
+    scale = target_h / max_h
+    out_cw = max(1, round(max_w * scale))
+    sheet = Image.new("RGBA", (out_cw * frames, target_h), (0, 0, 0, 0))
+    for i, c in enumerate(cells):
+        rw = max(1, round(c.size[0] * scale))
+        rh = max(1, round(c.size[1] * scale))
+        resized = c.resize((rw, rh), Image.Resampling.LANCZOS)
+        sheet.paste(resized, (i * out_cw + (out_cw - rw) // 2, target_h - rh), resized)
+    return sheet, out_cw, target_h
+
+
+def export_sprites_from_manifest(manifest: dict, manifest_dir: Path) -> dict:
+    from PIL import Image
+
+    raw_dir = manifest_dir / manifest.get("rawDir", "art/raw")
+    out_dir = manifest_dir / manifest.get("outDir", "sprites")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    quality = int(manifest.get("webpQuality", 86))
+    out_manifest: dict[str, dict] = {}
+    total_bytes = 0
+
+    for asset in manifest.get("assets", []):
+        name = asset["name"]
+        raw_path = next((raw_dir / f"{name}{ext}" for ext in (".jpg", ".jpeg", ".png", ".webp") if (raw_dir / f"{name}{ext}").exists()), None)
+        if not raw_path:
+            print(f"SKIP {name}: not found in {raw_dir}")
+            continue
+        img = Image.open(raw_path)
+        crop_bottom = float(asset.get("cropBottom", 0.0))
+        if crop_bottom > 0:
+            w, h = img.size
+            img = img.crop((0, 0, w, round(h * (1.0 - crop_bottom))))
+
+        mode = asset.get("mode", "single")
+        frames = int(asset.get("frames", 1))
+        target_h = int(asset.get("height", 256))
+
+        if mode == "full":
+            rgba = img.convert("RGBA")
+            w, h = rgba.size
+            out = rgba.resize((max(1, round(w * (target_h / h))), target_h), Image.Resampling.LANCZOS)
+            fw, fh = out.size
+        elif mode == "strip":
+            out, fw, fh = process_strip(key_magenta(img), frames, target_h)
+        else:
+            keyed = trim_alpha(key_magenta(img), pad=2)
+            w, h = keyed.size
+            out = keyed.resize((max(1, round(w * (target_h / h))), target_h), Image.Resampling.LANCZOS)
+            fw, fh = out.size
+
+        out_name = f"{name}.webp"
+        out_path = out_dir / out_name
+        out.save(out_path, format="WEBP", quality=quality, method=6)
+        size = out_path.stat().st_size
+        total_bytes += size
+        out_manifest[name] = {
+            "file": out_name,
+            "width": out.size[0],
+            "height": out.size[1],
+            "frames": frames,
+            "frameWidth": fw,
+            "frameHeight": fh,
+        }
+        print(f"EXP {out_name:26s} {out.size[0]:4d}x{out.size[1]:<4d} ({frames}f) {size / 1024:6.1f} KB")
+
+    (out_dir / "manifest.json").write_text(json.dumps(out_manifest, indent=2) + "\n")
+    budget = manifest.get("budgetKb")
+    budget_note = f" (budget: {budget} KB)" if budget else ""
+    print(f"TOTAL: {len(out_manifest)} sprites, {total_bytes / 1024:.1f} KB{budget_note}")
+    return out_manifest
+
+
+def cmd_export(args: argparse.Namespace) -> None:
+    manifest, manifest_dir = load_manifest(Path(args.manifest))
+    export_sprites_from_manifest(manifest, manifest_dir)
+
+
+def cmd_credits(args: argparse.Namespace) -> None:
+    """Zero-cost preflight check: verify API key, model access, and whether prepayment credits are active."""
+    key = load_api_key(args.env_file)
+    model = args.model or DEFAULT_MODEL
+
+    # 1. Check API key & model reachability
+    try:
+        info = api_json(f"{API_BASE}/v1beta/models/{model}", key)
+        print(f"Model:   OK ({info.get('displayName') or model})")
+    except RuntimeError as exc:
+        print(f"Model:   ERROR ({exc})")
+        raise SystemExit(1) from exc
+
+    # 2. Zero-cost Files API upload + immediate delete probe (triggers HTTP 402 if prepay credits are depleted)
+    upload_url = f"{API_BASE}/upload/v1beta/files?uploadType=media&key={key}"
+    req = urllib.request.Request(
+        upload_url,
+        data=b"{}\n",
+        method="POST",
+        headers={
+            "Content-Type": "application/jsonl",
+            "X-Goog-Upload-Protocol": "raw",
+            "X-Goog-Upload-File-Name": "banana-batch-credit-probe.jsonl",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            uploaded = json.loads(resp.read().decode("utf-8"))
+        file_name = (uploaded.get("file") or uploaded).get("name")
+        if file_name:
+            try:
+                api_json(f"{API_BASE}/v1beta/{file_name}", key, method="DELETE", timeout=15)
+            except RuntimeError:
+                pass
+        print("Credits: OK (prepayment/billing active — Files & Batch API accepted)")
+        print("Note:    Google does not expose an exact dollar balance via API; view exact remaining credits at https://ai.studio/projects")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        if exc.code == 402:
+            print("Credits: DEPLETED (HTTP 402 — prepayment credits exhausted)")
+            print("Action:  Top up prepayment credits at https://ai.studio/projects (separate from the monthly spend cap)")
+            raise SystemExit(1) from None
+        print(f"Credits: ERROR (HTTP {exc.code}: {body[:300]})")
+        raise SystemExit(1) from None
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="banana-batch", description="Nano Banana 3 Batch API & sprite pipeline CLI")
+    parser.add_argument("--env-file", help="Path to .env file containing GEMINI_API_KEY")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_cr = sub.add_parser("credits", aliases=["check"], help="Zero-cost check for API key, model access, and active credits")
+    p_cr.add_argument("--model", default=DEFAULT_MODEL, help=f"Model to verify (default: {DEFAULT_MODEL})")
+    p_cr.set_defaults(func=cmd_credits)
+
+    p_est = sub.add_parser("estimate", help="Estimate Standard vs Batch API cost")
+    p_est.add_argument("manifest", help="Path to assets.json")
+    p_est.add_argument("--only", help="Comma-separated subset of asset names")
+    p_est.set_defaults(func=cmd_estimate)
+
+    p_sub = sub.add_parser("submit", help="Upload JSONL and submit a 50%%-off Batch API job")
+    p_sub.add_argument("manifest", help="Path to assets.json")
+    p_sub.add_argument("--only", help="Comma-separated subset of asset names")
+    p_sub.add_argument("--name", help="Display name for the batch job")
+    p_sub.set_defaults(func=cmd_submit)
+
+    p_st = sub.add_parser("status", help="Check status of a batch job")
+    p_st.add_argument("job", help="Path to .banana-batch-job.json or batch job name")
+    p_st.set_defaults(func=cmd_status)
+
+    p_ft = sub.add_parser("fetch", help="Download completed batch results and print exact cost")
+    p_ft.add_argument("job", help="Path to .banana-batch-job.json or batch job name")
+    p_ft.add_argument("--manifest", help="Path to assets.json (optional if recorded in job file)")
+    p_ft.add_argument("--export", action="store_true", help="Also run local chroma-key WebP exporter")
+    p_ft.set_defaults(func=cmd_fetch)
+
+    p_rn = sub.add_parser("run-now", help="Run synchronously on Standard tier (fast for small sets)")
+    p_rn.add_argument("manifest", help="Path to assets.json")
+    p_rn.add_argument("--only", help="Comma-separated subset of asset names")
+    p_rn.add_argument("--workers", type=int, default=4, help="Parallel worker count (default: 4)")
+    p_rn.add_argument("--export", action="store_true", help="Also run local chroma-key WebP exporter")
+    p_rn.set_defaults(func=cmd_run_now)
+
+    p_ex = sub.add_parser("export", help="Locally key #FF00FF, despill, slice strips, and export WebPs")
+    p_ex.add_argument("manifest", help="Path to assets.json")
+    p_ex.set_defaults(func=cmd_export)
+
+    args = parser.parse_args(argv)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

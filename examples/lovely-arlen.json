@@ -1,0 +1,48 @@
+{
+  "model": "gemini-nano-banana-3",
+  "style": "Style: late-1990s hand-inked 2D cel animation with warm charcoal ink outlines (#1D1713), subtle gouache cel shading, and soft top-left key light.",
+  "chroma": true,
+  "rawDir": "art/raw",
+  "outDir": "sprites",
+  "webpQuality": 86,
+  "budgetKb": 400,
+  "assets": [
+    {
+      "name": "sheldon-walk",
+      "prompt": "Generate a clean 16:9 horizontal 4-frame 2D animation sprite sheet strip of Sheldon, a cute Hermann's tortoise walking right across 4 sequential stride phases.",
+      "aspectRatio": "16:9",
+      "resolution": "1K",
+      "mode": "strip",
+      "frames": 4,
+      "height": 72
+    },
+    {
+      "name": "prop-sheldon-house",
+      "prompt": "Generate a clean 2D game prop sprite of a tiny pitched-roof weathered cedar wood tortoise house viewed straight-on with an empty dark arched doorway and a cream wooden nameplate reading \"SHELDON'S\".",
+      "aspectRatio": "1:1",
+      "resolution": "1K",
+      "mode": "single",
+      "frames": 1,
+      "height": 112
+    },
+    {
+      "name": "env-fence-planks",
+      "prompt": "Generate a clean 16:9 horizontal 2D game environment sprite sheet showing 6 distinct weathered cedar wood fence plank variations arranged evenly side-by-side vertically.",
+      "aspectRatio": "16:9",
+      "resolution": "1K",
+      "mode": "strip",
+      "frames": 6,
+      "height": 360
+    },
+    {
+      "name": "env-asphalt-tile",
+      "prompt": "Generate a clean 16:9 seamless horizontal tileable 2D game ground strip: top 22% soft olive grass edge with small tufts, bottom 78% weathered warm-grey cracked alley asphalt, full bleed.",
+      "aspectRatio": "16:9",
+      "resolution": "1K",
+      "mode": "full",
+      "chroma": false,
+      "frames": 1,
+      "height": 196
+    }
+  ]
+}

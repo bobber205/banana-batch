@@ -1,0 +1,7 @@
+.env
+.env.local
+.banana-batch-job.json
+.banana-batch-requests.jsonl
+__pycache__/
+*.pyc
+.DS_Store

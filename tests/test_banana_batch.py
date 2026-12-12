@@ -83,6 +83,43 @@ class BananaBatchTests(unittest.TestCase):
             saved = json.loads((tdir / "sprites" / "manifest.json").read_text())
             self.assertEqual(saved["prop-test"]["height"], 40)
 
+    def test_music_request_and_estimate(self):
+        manifest = {
+            "model": "lyria-3-clip-preview",
+            "instrumental": True,
+            "style": "Upbeat arcade mix.",
+            "tracks": [
+                {"name": "t1", "prompt": "Bouncy brass funk."},
+                {"name": "t2", "model": "lyria-3-pro-preview", "prompt": "Full driving synth rock."},
+            ],
+        }
+        req = bb.build_music_request(manifest, Path("."), manifest["tracks"][0])
+        self.assertEqual(req["generationConfig"]["responseModalities"], ["AUDIO", "TEXT"])
+        self.assertIn("Instrumental only", req["contents"][0]["parts"][0]["text"])
+        est = bb.estimate_music_manifest(manifest, manifest["tracks"])
+        self.assertAlmostEqual(est["total"], 0.12, places=4)
+
+    def test_tts_single_and_multispeaker_request(self):
+        manifest = {"model": "gemini-2.5-flash-preview-tts", "voice": "Puck", "style": "Say cheerfully:"}
+        single = bb.build_tts_request(manifest, {"name": "go", "text": "Ready, go!"})
+        self.assertEqual(
+            single["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
+            "Puck",
+        )
+        multi = bb.build_tts_request(
+            manifest,
+            {"name": "banter", "speakers": {"A": "Kore", "B": "Fenrir"}, "text": "A: Hi\nB: Yo"},
+        )
+        spks = multi["generationConfig"]["speechConfig"]["multiSpeakerVoiceConfig"]["speakerVoiceConfigs"]
+        self.assertEqual(len(spks), 2)
+        self.assertEqual(spks[0]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"], "Kore")
+
+    def test_pcm_to_wav_wraps_raw_l16_pcm(self):
+        wav = bb.pcm_to_wav(b"\x00\x00" * 240, sample_rate=24000)
+        self.assertTrue(wav.startswith(b"RIFF"))
+        self.assertIn(b"WAVE", wav[:16])
+        self.assertEqual(bb.parse_pcm_rate("audio/l16;codec=pcm;rate=24000"), 24000)
+
 
 if __name__ == "__main__":
     unittest.main()

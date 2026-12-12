@@ -1,0 +1,26 @@
+{
+  "model": "gemini-2.5-flash-preview-tts",
+  "voice": "Puck",
+  "style": "Speak with energetic, crisp retro arcade announcer delivery:",
+  "outDir": "audio/tts",
+  "lines": [
+    {
+      "name": "announcer-ready-go",
+      "text": "Ready... set... GO!"
+    },
+    {
+      "name": "announcer-last-stop",
+      "voice": "Fenrir",
+      "text": "Next stop: Last Stop! Everybody on board!"
+    },
+    {
+      "name": "dialog-intro",
+      "style": "Playful, warm banter:",
+      "speakers": {
+        "Guide": "Kore",
+        "Player": "Puck"
+      },
+      "text": "Guide: Think you can beat the clock?\nPlayer: Watch me!"
+    }
+  ]
+}

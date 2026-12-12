@@ -1,0 +1,21 @@
+{
+  "model": "lyria-3-clip-preview",
+  "instrumental": true,
+  "style": "Clean, punchy video game soundtrack mix, seamless loop energy, no fade-out.",
+  "outDir": "audio/music",
+  "tracks": [
+    {
+      "name": "title-theme",
+      "prompt": "Upbeat arcade funk-pop title screen theme with bright brass stabs, bouncy bassline, and crisp drums, 124 BPM."
+    },
+    {
+      "name": "stage-1-loop",
+      "model": "lyria-3-pro-preview",
+      "prompt": "Energetic indie pop-rock racing stage soundtrack with bright electric guitar riffs, driving drums, and cheerful synth lead, 132 BPM."
+    },
+    {
+      "name": "victory-fanfare",
+      "prompt": "Short celebratory retro video game victory jingle with triumphant brass and sparkling synth arpeggio, 128 BPM."
+    }
+  ]
+}

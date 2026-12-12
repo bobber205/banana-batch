@@ -16,17 +16,37 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import mimetypes
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
+import wave
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 API_BASE = "https://generativelanguage.googleapis.com"
 DEFAULT_MODEL = "gemini-nano-banana-3"
+DEFAULT_MUSIC_MODEL = "lyria-3-clip-preview"
+DEFAULT_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+
+# Flat per-track pricing (USD) for Lyria 3 music generation (no Batch API)
+MUSIC_PRICING = {
+    "lyria-3-clip-preview": 0.04,
+    "lyria-3-pro-preview": 0.08,
+    "lyria-3.5": 0.08,
+}
+
+# Token pricing per 1M tokens (USD) for Gemini TTS (~25 audio tokens/sec)
+TTS_PRICING = {
+    "gemini-2.5-flash-preview-tts": {"input": 0.50, "audio": 10.00},
+    "gemini-2.5-pro-preview-tts": {"input": 1.00, "audio": 20.00},
+    "gemini-3.8-flash-tts": {"input": 0.50, "audio": 10.00},
+    "gemini-3.8-flash-lite-tts": {"input": 0.25, "audio": 5.00},
+}
 
 # Paid-tier pricing per 1M tokens (USD) for gemini-nano-banana-3
 PRICING = {
@@ -557,6 +577,213 @@ def cmd_export(args: argparse.Namespace) -> None:
     export_sprites_from_manifest(manifest, manifest_dir)
 
 
+def pcm_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2) -> bytes:
+    """Wrap raw 16-bit little-endian PCM (audio/L16) from Gemini TTS in a standard RIFF/WAV header."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(sample_width)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def parse_pcm_rate(mime_type: str, default: int = 24000) -> int:
+    m = re.search(r"rate=(\d+)", mime_type or "", re.IGNORECASE)
+    return int(m.group(1)) if m else default
+
+
+def build_music_request(manifest: dict, manifest_dir: Path, track: dict, style_part: dict | None = None) -> dict:
+    parts: list[dict] = []
+    ref = track.get("imageReference")
+    if ref:
+        parts.append(encode_image_part((manifest_dir / ref).resolve()))
+    elif style_part is not None:
+        parts.append(style_part)
+    text_bits = []
+    if track.get("instrumental", manifest.get("instrumental", False)):
+        text_bits.append("Instrumental only, no vocals.")
+    text_bits.append(track["prompt"].strip())
+    style = track.get("style", manifest.get("style", "")).strip()
+    if style:
+        text_bits.append(style)
+    parts.append({"text": " ".join(text_bits)})
+    return {
+        "contents": [{"parts": parts}],
+        "generationConfig": {"responseModalities": ["AUDIO", "TEXT"]},
+    }
+
+
+def estimate_music_manifest(manifest: dict, tracks: list[dict]) -> dict:
+    default_model = manifest.get("model", DEFAULT_MUSIC_MODEL)
+    total = 0.0
+    rows = []
+    for t in tracks:
+        m = t.get("model", default_model)
+        cost = MUSIC_PRICING.get(m, 0.04)
+        total += cost
+        rows.append((t["name"], m, cost))
+    return {"total": total, "rows": rows}
+
+
+def cmd_music(args: argparse.Namespace) -> None:
+    manifest, manifest_dir = load_manifest(Path(args.manifest))
+    tracks = list(manifest.get("tracks", manifest.get("assets", [])))
+    if args.only:
+        wanted = {n.strip() for n in args.only.split(",") if n.strip()}
+        tracks = [t for t in tracks if t["name"] in wanted]
+    if not tracks:
+        raise SystemExit("No matching tracks in manifest.")
+
+    est = estimate_music_manifest(manifest, tracks)
+    if args.estimate:
+        print(f"Lyria 3 Music ({len(tracks)} tracks, synchronous):")
+        for name, model, cost in est["rows"]:
+            print(f"  {name:30s} {model:24s} ~${cost:.4f}")
+        print(f"Estimated total: ~${est['total']:.4f}")
+        return
+
+    key = load_api_key(args.env_file)
+    default_model = manifest.get("model", DEFAULT_MUSIC_MODEL)
+    out_dir = (manifest_dir / manifest.get("outDir", "audio/music")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    style_part = None
+    if manifest.get("imageReference"):
+        style_part = encode_image_part((manifest_dir / manifest["imageReference"]).resolve())
+
+    def worker(track: dict) -> tuple[str, str, float]:
+        model = track.get("model", default_model)
+        payload = build_music_request(manifest, manifest_dir, track, style_part)
+        res = api_json(f"{API_BASE}/v1beta/models/{model}:generateContent", key, payload, timeout=180)
+        for cand in res.get("candidates", []):
+            for part in cand.get("content", {}).get("parts", []):
+                if "inlineData" in part:
+                    mime = part["inlineData"].get("mimeType", "audio/mpeg")
+                    raw = base64.b64decode(part["inlineData"]["data"])
+                    if "l16" in mime.lower() or "pcm" in mime.lower():
+                        raw = pcm_to_wav(raw, parse_pcm_rate(mime))
+                        ext = ".wav"
+                    elif "wav" in mime.lower():
+                        ext = ".wav"
+                    else:
+                        ext = ".mp3"
+                    dest = out_dir / f"{track['name']}{ext}"
+                    dest.write_bytes(raw)
+                    return track["name"], str(dest), MUSIC_PRICING.get(model, 0.04)
+        raise RuntimeError(f"No audio returned for {track['name']}")
+
+    total_cost = 0.0
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futs = [pool.submit(worker, t) for t in tracks]
+        for fut in as_completed(futs):
+            name, dest, cost = fut.result()
+            total_cost += cost
+            print(f"OK  {name:30s} -> {dest} (~${cost:.4f})")
+    print(f"Generated {len(tracks)} music tracks | est. cost: ~${total_cost:.4f}")
+
+
+def build_tts_request(manifest: dict, line: dict) -> dict:
+    style = line.get("style", manifest.get("style", "")).strip()
+    text = line["text"].strip()
+    prompt = f"{style}\n{text}" if style else text
+
+    speakers = line.get("speakers", manifest.get("speakers"))
+    if speakers:
+        speech_cfg = {
+            "multiSpeakerVoiceConfig": {
+                "speakerVoiceConfigs": [
+                    {"speaker": spk, "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": vname}}}
+                    for spk, vname in speakers.items()
+                ]
+            }
+        }
+    else:
+        voice = line.get("voice", manifest.get("voice", "Kore"))
+        speech_cfg = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
+
+    return {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": speech_cfg,
+        },
+    }
+
+
+def estimate_tts_manifest(manifest: dict, lines: list[dict]) -> dict:
+    model = manifest.get("model", DEFAULT_TTS_MODEL)
+    rates = TTS_PRICING.get(model, TTS_PRICING[DEFAULT_TTS_MODEL])
+    total = 0.0
+    rows = []
+    for ln in lines:
+        words = max(1, len(ln["text"].split()))
+        est_sec = max(1.0, words / 2.5)
+        in_tok = max(10, len(ln["text"]) // 4)
+        aud_tok = int(est_sec * 25)
+        cost = (in_tok * rates["input"] + aud_tok * rates["audio"]) / 1_000_000
+        total += cost
+        rows.append((ln["name"], ln.get("voice", manifest.get("voice", "Kore")), est_sec, cost))
+    return {"model": model, "total": total, "rows": rows}
+
+
+def cmd_tts(args: argparse.Namespace) -> None:
+    manifest, manifest_dir = load_manifest(Path(args.manifest))
+    lines = list(manifest.get("lines", manifest.get("assets", [])))
+    if args.only:
+        wanted = {n.strip() for n in args.only.split(",") if n.strip()}
+        lines = [ln for ln in lines if ln["name"] in wanted]
+    if not lines:
+        raise SystemExit("No matching lines in manifest.")
+
+    est = estimate_tts_manifest(manifest, lines)
+    if args.estimate:
+        print(f"Gemini TTS ({est['model']}, {len(lines)} lines):")
+        for name, voice, sec, cost in est["rows"]:
+            print(f"  {name:30s} voice={voice:10s} ~{sec:4.1f}s  ~${cost:.5f}")
+        print(f"Estimated total: ~${est['total']:.5f}")
+        return
+
+    key = load_api_key(args.env_file)
+    model = manifest.get("model", DEFAULT_TTS_MODEL)
+    rates = TTS_PRICING.get(model, TTS_PRICING[DEFAULT_TTS_MODEL])
+    out_dir = (manifest_dir / manifest.get("outDir", "audio/tts")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def worker(line: dict) -> tuple[str, str, int, int]:
+        payload = build_tts_request(manifest, line)
+        res = api_json(f"{API_BASE}/v1beta/models/{model}:generateContent", key, payload, timeout=120)
+        usage = res.get("usageMetadata") or {}
+        in_tok = usage.get("promptTokenCount", 0)
+        out_tok = usage.get("candidatesTokenCount", 0)
+        for cand in res.get("candidates", []):
+            for part in cand.get("content", {}).get("parts", []):
+                if "inlineData" in part:
+                    mime = part["inlineData"].get("mimeType", "audio/l16;rate=24000")
+                    raw = base64.b64decode(part["inlineData"]["data"])
+                    if "l16" in mime.lower() or "pcm" in mime.lower():
+                        raw = pcm_to_wav(raw, parse_pcm_rate(mime))
+                        ext = ".wav"
+                    elif "wav" in mime.lower():
+                        ext = ".wav"
+                    else:
+                        ext = ".mp3"
+                    dest = out_dir / f"{line['name']}{ext}"
+                    dest.write_bytes(raw)
+                    return line["name"], str(dest), in_tok, out_tok
+        raise RuntimeError(f"No audio returned for {line['name']}")
+
+    tot_in = tot_out = 0
+    with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+        futs = [pool.submit(worker, ln) for ln in lines]
+        for fut in as_completed(futs):
+            name, dest, in_tok, out_tok = fut.result()
+            tot_in += in_tok
+            tot_out += out_tok
+            print(f"OK  {name:30s} -> {dest}")
+    cost = (tot_in * rates["input"] + tot_out * rates["audio"]) / 1_000_000
+    print(f"Generated {len(lines)} TTS clips | tokens: in={tot_in} audio_out={tot_out} | cost: ${cost:.5f}")
+
+
 def cmd_credits(args: argparse.Namespace) -> None:
     """Zero-cost preflight check: verify API key, model access, and whether prepayment credits are active."""
     key = load_api_key(args.env_file)
@@ -643,6 +870,20 @@ def main(argv: list[str] | None = None) -> None:
     p_ex = sub.add_parser("export", help="Locally key #FF00FF, despill, slice strips, and export WebPs")
     p_ex.add_argument("manifest", help="Path to assets.json")
     p_ex.set_defaults(func=cmd_export)
+
+    p_mu = sub.add_parser("music", help="Generate music/jingles via Lyria 3 (lyria-3-clip-preview / lyria-3-pro-preview / lyria-3.5)")
+    p_mu.add_argument("manifest", help="Path to music.json")
+    p_mu.add_argument("--only", help="Comma-separated subset of track names")
+    p_mu.add_argument("--workers", type=int, default=3, help="Parallel worker count (default: 3)")
+    p_mu.add_argument("--estimate", action="store_true", help="Estimate cost without calling the API")
+    p_mu.set_defaults(func=cmd_music)
+
+    p_tt = sub.add_parser("tts", help="Generate voice/announcer WAVs via Gemini TTS (auto-wraps PCM to WAV)")
+    p_tt.add_argument("manifest", help="Path to tts.json")
+    p_tt.add_argument("--only", help="Comma-separated subset of line names")
+    p_tt.add_argument("--workers", type=int, default=4, help="Parallel worker count (default: 4)")
+    p_tt.add_argument("--estimate", action="store_true", help="Estimate cost without calling the API")
+    p_tt.set_defaults(func=cmd_tts)
 
     args = parser.parse_args(argv)
     args.func(args)

@@ -1,11 +1,11 @@
 # banana-batch
 
-Reusable **Nano Banana 3** (`gemini-nano-banana-3`) **Batch API** & 2D sprite export pipeline for personal projects (games, macOS apps, web projects).
+Reusable **Gemini Media CLI** for personal projects (games, macOS apps, web projects) — covering **Nano Banana 3** (2D sprites & art), **Lyria 3** (music & stingers), and **Gemini TTS** (voices & announcer lines) using one `GEMINI_API_KEY`.
 
-- **50% cheaper** via the Gemini Batch API (`submit` → `status` → `fetch`)
-- **Style consistency** via shared `style` prompt + optional multimodal `styleReference` image attached to every request
-- **Zero-halo sprite export** (`export`): global `#FF00FF` chroma-keying (including interior handle/branch holes), 2px fringe despill, column-run horizontal strip slicing, baseline alignment, and 2x WebP + `manifest.json`
-- **Zero SDK dependencies**: pure Python 3 stdlib + `Pillow` (for local WebP export)
+- **2D Sprites (`gemini-nano-banana-3`):** **50% cheaper** via the Gemini Batch API (`submit` → `status` → `fetch`), shared `style` + multimodal `styleReference` for consistency, and zero-halo offline `#FF00FF` chroma-keying + strip slicing + 2x WebP export (`export`).
+- **Music & Jingles (`lyria-3-clip-preview` / `lyria-3-pro-preview` / `lyria-3.5`):** Parallel stereo MP3 generation for title themes, stage loops, ambient beds, and musical stingers (`music`).
+- **Voice & Announcer Lines (`gemini-2.5-flash-preview-tts` / `gemini-3.8-flash-tts`):** Single-speaker and multi-speaker dialogue/callouts with automatic raw `audio/L16` PCM → playable `.wav` wrapping (`tts`).
+- **Zero SDK dependencies:** pure Python 3 stdlib + `Pillow` (for local WebP sprite export).
 
 ## Setup
 
@@ -51,15 +51,57 @@ banana-batch run-now examples/lovely-arlen.json --only prop-sheldon-house --expo
 banana-batch export examples/lovely-arlen.json
 ```
 
-## Pricing Reference (`gemini-nano-banana-3`)
+### Music & Jingles (`lyria-3`)
+
+```sh
+# Dry-run cost estimate (offline, $0):
+banana-batch music examples/music.json --estimate
+
+# Generate stereo MP3 tracks in parallel:
+banana-batch music examples/music.json --workers 3
+banana-batch music examples/music.json --only title-theme
+```
+
+- **Models:** `lyria-3-clip-preview` (`$0.04` per 30s clip, fast ~10–15s), `lyria-3-pro-preview` or `lyria-3.5` (`$0.08` per full ~3 min track).
+- **Best for:** Title themes, looping level music, ambient beds, musical victory/level-up stingers (set `"instrumental": true` for game loops; optionally pass `"imageReference"` to match a screenshot/mood board).
+- **Not ideal for:** Dry one-shot SFX/foley (clicks, footsteps, hits, explosions) — Lyria always generates ~30s musical tracks; use Web Audio, local Stable Audio Open, or ElevenLabs SFX for dry one-shots.
+- **No Batch API:** Lyria 3 only supports synchronous `generateContent` (no `batchGenerateContent`), so `--workers 3` runs clips in parallel.
+
+### Voice & Announcer Lines (`gemini-tts`)
+
+```sh
+# Dry-run cost estimate (offline, $0):
+banana-batch tts examples/tts.json --estimate
+
+# Generate playable 24 kHz mono WAV clips in parallel:
+banana-batch tts examples/tts.json --workers 4
+banana-batch tts examples/tts.json --only announcer-ready-go
+```
+
+- **Models:** `gemini-2.5-flash-preview-tts` (`$0.50/1M` input, `$10/1M` audio output ≈ 25 tok/sec → `~$0.0003` per short callout), `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, `gemini-2.5-pro-preview-tts`.
+- **Voices:** 30 prebuilt voices (e.g., `Puck`, `Kore`, `Fenrir`, `Charon`, `Aoede`, `Zephyr`). Direct emotion/pacing in plain English via `"style"` (e.g., `"Speak with energetic arcade announcer delivery:"`).
+- **Multi-speaker:** Pass `"speakers": {"Guide": "Kore", "Player": "Puck"}` in a line entry and format `"text"` with `Guide: ...` / `Player: ...` lines.
+- **Auto-WAV:** Gemini TTS returns headerless 16-bit LE PCM (`audio/L16; rate=24000`); `banana-batch tts` automatically wraps it in a standard RIFF/WAV header.
+
+## Pricing Reference
+
+### Images (`gemini-nano-banana-3`)
 
 | Resolution | Standard | Batch API (50% off) |
 | --- | --- | --- |
-| 1K (1,120 img tokens) | ~$0.041 / image | **~$0.021 / image** |
-| 2K (1,680 img tokens) | ~$0.058 / image | **~$0.029 / image** |
-| 4K (3,780 img tokens) | ~$0.121 / image | **~$0.061 / image** |
+| 1K (1,120 img tokens) | ~$0.045 / image | **~$0.023 / image** |
+| 2K (1,680 img tokens) | ~$0.062 / image | **~$0.031 / image** |
+| 4K (3,780 img tokens) | ~$0.125 / image | **~$0.063 / image** |
 
-*(Includes typical ~1,000 thinking tokens.)*
+*(Includes empirical ~1,500 thinking tokens + ~1,120 input tokens when `styleReference` is attached.)*
+
+### Music (`lyria-3`) & Speech (`gemini-tts`)
+
+| Model | Billing | Typical Cost |
+| --- | --- | --- |
+| `lyria-3-clip-preview` | Flat per 30s stereo MP3 | **$0.04 / clip** |
+| `lyria-3-pro-preview` / `lyria-3.5` | Flat per full track (~3 min) | **$0.08 / song** |
+| `gemini-2.5-flash-preview-tts` | `$0.50/1M` in, `$10/1M` audio out (~25 tok/s) | **~$0.0003–$0.001 / line** |
 
 ## Tests
 

@@ -47,9 +47,12 @@ banana-batch fetch examples/.banana-batch-job.json --export
 # Or run a small 1-3 asset test immediately on Standard tier:
 banana-batch run-now examples/lovely-arlen.json --only prop-sheldon-house --export
 
-# Re-run local chroma-keying & WebP export anytime (offline, $0):
+# Re-run local chroma-keying & WebP/PNG export anytime (offline, $0):
 banana-batch export examples/lovely-arlen.json
 ```
+
+- **Multiple references:** `styleReference` (manifest or asset) accepts either a single path or a list of paths; per-asset `"references": [...]` appends extra images (e.g. a real-life photo) after the shared `styleReference`.
+- **Pixel-art export:** Set `"pixelArt": true` (or `--pixel-art`) for contrast-aware downscaling that preserves 1px dark outlines with hard binary alpha, `"paletteReference"` to lock colors to a reference sheet, and `"format": "png"` for lossless sprites.
 
 ### Music & Jingles (`lyria-3`)
 

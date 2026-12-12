@@ -120,6 +120,68 @@ class BananaBatchTests(unittest.TestCase):
         self.assertIn(b"WAVE", wav[:16])
         self.assertEqual(bb.parse_pcm_rate("audio/l16;codec=pcm;rate=24000"), 24000)
 
+    def test_pixelize_preserves_dark_outline_and_locks_palette(self):
+        # 40x40 bright red square with a 2px dark outline on transparent bg -> downscale to 10x10
+        img = Image.new("RGBA", (40, 40), (0, 0, 0, 0))
+        px = img.load()
+        for y in range(4, 36):
+            for x in range(4, 36):
+                is_edge = x < 6 or x >= 34 or y < 6 or y >= 34
+                px[x, y] = (20, 15, 25, 255) if is_edge else (220, 45, 40, 255)
+        small = bb.pixelize_rgba(img, 10, 10)
+        # Edge pixel should keep the dark outline (not averaged into muddy maroon)
+        er, eg, eb, ea = small.getpixel((1, 5))
+        self.assertEqual(ea, 255)
+        self.assertLess(er, 40)
+        # Palette lock snaps strictly to given palette
+        locked = bb.lock_palette(small, [(30, 24, 40), (210, 40, 36)])
+        pixels = locked.get_flattened_data() if hasattr(locked, "get_flattened_data") else locked.getdata()
+        unique = {p[:3] for p in pixels if p[3] > 0}
+        self.assertTrue(unique.issubset({(30, 24, 40), (210, 40, 36)}))
+
+    def test_multi_reference_images_and_estimate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            style_ref = tdir / "style.png"
+            photo_ref = tdir / "photo.png"
+            Image.new("RGB", (8, 8), (10, 20, 30)).save(style_ref)
+            Image.new("RGB", (8, 8), (40, 50, 60)).save(photo_ref)
+            manifest = {
+                "model": "gemini-nano-banana-3",
+                "style": "Neo Geo pixel art.",
+                "styleReference": "style.png",
+            }
+            asset = {
+                "name": "mom-idle",
+                "prompt": "Draw Mom in ready stance.",
+                "references": ["photo.png"],
+                "resolution": "1K",
+            }
+            style_parts = [bb.encode_image_part(style_ref)]
+            req = bb.build_generate_request(manifest, tdir, asset, style_parts)
+            parts = req["contents"][0]["parts"]
+            # Image 1 = style.png, Image 2 = photo.png, Part 3 = text prompt
+            self.assertEqual(len(parts), 3)
+            self.assertIn("inlineData", parts[0])
+            self.assertIn("inlineData", parts[1])
+            self.assertIn("text", parts[2])
+            self.assertNotEqual(parts[0]["inlineData"]["data"], parts[1]["inlineData"]["data"])
+
+            # Also supports list on asset.styleReference directly
+            asset_list = {
+                "name": "mom-portrait",
+                "prompt": "Portrait.",
+                "styleReference": ["style.png", "photo.png"],
+                "resolution": "1K",
+            }
+            req2 = bb.build_generate_request(manifest, tdir, asset_list, style_parts)
+            self.assertEqual(len(req2["contents"][0]["parts"]), 3)
+
+            # Estimator counts both references (slightly higher cost than 1 ref)
+            est_two = bb.estimate_manifest(manifest, [asset])
+            est_one = bb.estimate_manifest(manifest, [{"name": "solo", "prompt": "Draw Mom in ready stance.", "resolution": "1K"}])
+            self.assertGreater(est_two["batch"], est_one["batch"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -129,13 +129,70 @@ def encode_image_part(image_path: Path) -> dict:
     return {"inlineData": {"mimeType": mime, "data": data}}
 
 
-def build_generate_request(manifest: dict, manifest_dir: Path, asset: dict, style_part: dict | None = None) -> dict:
+def _as_str_list(val) -> list[str]:
+    if not val:
+        return []
+    if isinstance(val, str):
+        return [val]
+    return [str(v) for v in val if v]
+
+
+def resolve_reference_paths(manifest: dict, manifest_dir: Path, asset: dict) -> list[Path]:
+    """Return ordered, deduplicated reference image paths for an asset.
+
+    - `asset.styleReference` (str or list[str]) overrides `manifest.styleReference` (str or list[str]).
+    - `asset.references` (str or list[str]) appends additional per-asset images (e.g. a real-life photo)
+      after the style reference(s).
+    """
+    base_refs = _as_str_list(asset.get("styleReference")) or _as_str_list(manifest.get("styleReference"))
+    extra_refs = _as_str_list(asset.get("references"))
+    seen: set[Path] = set()
+    out: list[Path] = []
+    for raw in base_refs + extra_refs:
+        resolved = (manifest_dir / raw).resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            out.append(resolved)
+    return out
+
+
+def build_generate_request(
+    manifest: dict,
+    manifest_dir: Path,
+    asset: dict,
+    style_part: dict | list[dict] | None = None,
+) -> dict:
     parts: list[dict] = []
-    ref = asset.get("styleReference")
-    if ref:
-        parts.append(encode_image_part((manifest_dir / ref).resolve()))
+    asset_style_refs = _as_str_list(asset.get("styleReference"))
+    extra_refs = _as_str_list(asset.get("references"))
+    seen: set[Path] = set()
+
+    if asset_style_refs:
+        for raw in asset_style_refs:
+            p = (manifest_dir / raw).resolve()
+            if p not in seen:
+                seen.add(p)
+                parts.append(encode_image_part(p))
     elif style_part is not None:
-        parts.append(style_part)
+        if isinstance(style_part, list):
+            parts.extend(style_part)
+        else:
+            parts.append(style_part)
+        for raw in _as_str_list(manifest.get("styleReference")):
+            seen.add((manifest_dir / raw).resolve())
+    else:
+        for raw in _as_str_list(manifest.get("styleReference")):
+            p = (manifest_dir / raw).resolve()
+            if p not in seen:
+                seen.add(p)
+                parts.append(encode_image_part(p))
+
+    for raw in extra_refs:
+        p = (manifest_dir / raw).resolve()
+        if p not in seen:
+            seen.add(p)
+            parts.append(encode_image_part(p))
+
     parts.append({"text": build_prompt(manifest, asset)})
 
     image_cfg: dict = {}
@@ -171,8 +228,10 @@ def estimate_manifest(manifest: dict, assets: list[dict]) -> dict:
     for a in assets:
         res = a.get("resolution", "1K").upper()
         img_tok = RESOLUTION_TOKENS.get(res, 1120)
-        has_ref = bool(a.get("styleReference") or manifest.get("styleReference"))
-        prompt_tok = max(80, len(build_prompt(manifest, a)) // 4) + (1120 if has_ref else 0)
+        base_refs = _as_str_list(a.get("styleReference")) or _as_str_list(manifest.get("styleReference"))
+        extra_refs = _as_str_list(a.get("references"))
+        num_refs = len(dict.fromkeys(base_refs + extra_refs))
+        prompt_tok = max(80, len(build_prompt(manifest, a)) // 4) + (1120 * num_refs)
         think_tok = 1500  # empirical average thinking tokens for Nano Banana 3 (measured ~1,546/img)
         c_std = compute_cost(model, "standard", prompt_tok, think_tok, img_tok)
         c_batch = compute_cost(model, "batch", prompt_tok, think_tok, img_tok)
@@ -265,8 +324,9 @@ def cmd_submit(args: argparse.Namespace) -> None:
 
     model = manifest.get("model", DEFAULT_MODEL)
     style_part = None
-    if manifest.get("styleReference"):
-        style_part = encode_image_part((manifest_dir / manifest["styleReference"]).resolve())
+    manifest_style_refs = _as_str_list(manifest.get("styleReference"))
+    if manifest_style_refs:
+        style_part = [encode_image_part((manifest_dir / r).resolve()) for r in manifest_style_refs]
 
     jsonl_path = manifest_dir / ".banana-batch-requests.jsonl"
     with jsonl_path.open("w", encoding="utf-8") as f:
@@ -386,8 +446,9 @@ def cmd_run_now(args: argparse.Namespace) -> None:
     model = manifest.get("model", DEFAULT_MODEL)
     raw_dir = manifest_dir / manifest.get("rawDir", "art/raw")
     style_part = None
-    if manifest.get("styleReference"):
-        style_part = encode_image_part((manifest_dir / manifest["styleReference"]).resolve())
+    manifest_style_refs = _as_str_list(manifest.get("styleReference"))
+    if manifest_style_refs:
+        style_part = [encode_image_part((manifest_dir / r).resolve()) for r in manifest_style_refs]
 
     def worker(asset: dict):
         req_body = build_generate_request(manifest, manifest_dir, asset, style_part)
@@ -498,7 +559,107 @@ def find_horizontal_runs(rgba, min_width: int = 8) -> list[tuple[int, int]]:
     return runs
 
 
-def process_strip(rgba, frames: int, target_h: int):
+def _luma(r: int, g: int, b: int) -> float:
+    return 0.299 * r + 0.587 * g + 0.114 * b
+
+
+def pixelize_rgba(img, target_w: int, target_h: int):
+    """Contrast-aware pixel-art downscaler: preserves dark 1px outlines & sharp highlights with hard binary alpha."""
+    from PIL import Image
+
+    rgba = img.convert("RGBA")
+    sw, sh = rgba.size
+    if sw == target_w and sh == target_h:
+        return rgba
+    src = rgba.load()
+    out = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
+    dst = out.load()
+
+    for ty in range(target_h):
+        y0 = int(ty * sh / target_h)
+        y1 = max(y0 + 1, int((ty + 1) * sh / target_h))
+        for tx in range(target_w):
+            x0 = int(tx * sw / target_w)
+            x1 = max(x0 + 1, int((tx + 1) * sw / target_w))
+            total = (x1 - x0) * (y1 - y0)
+            opaque = []
+            for sy in range(y0, min(sh, y1)):
+                for sx in range(x0, min(sw, x1)):
+                    r, g, b, a = src[sx, sy]
+                    if a >= 128:
+                        opaque.append((_luma(r, g, b), r, g, b))
+            if len(opaque) * 100 < total * 42:
+                continue
+            opaque.sort(key=lambda t: t[0])
+            med = opaque[len(opaque) // 2]
+            dark = opaque[0]
+            bright = opaque[-1]
+            # Anchor dark outline pixels so 1px linework never disappears on downscale
+            if (med[0] - dark[0]) > 38.0 and dark[0] < 92.0:
+                chosen = dark
+            elif (bright[0] - med[0]) > 55.0 and bright[0] > 205.0:
+                chosen = bright
+            else:
+                chosen = med
+            dst[tx, ty] = (chosen[1], chosen[2], chosen[3], 255)
+    return out
+
+
+def extract_palette(ref_path: Path) -> list[tuple[int, int, int]]:
+    """Extract unique opaque RGB colors from a reference sprite sheet."""
+    from PIL import Image
+
+    rgba = Image.open(ref_path).convert("RGBA")
+    colors = set()
+    pixels = rgba.get_flattened_data() if hasattr(rgba, "get_flattened_data") else rgba.getdata()
+    for r, g, b, a in pixels:
+        if a >= 128:
+            colors.add((r, g, b))
+    return sorted(colors)
+
+
+def lock_palette(rgba, palette: list[tuple[int, int, int]]):
+    """Snap every opaque pixel to its perceptually nearest RGB color in `palette`."""
+    if not palette:
+        return rgba
+    out = rgba.copy()
+    w, h = out.size
+    px = out.load()
+    cache: dict[tuple[int, int, int], tuple[int, int, int]] = {}
+    for y in range(h):
+        for x in range(w):
+            r, g, b, a = px[x, y]
+            if a < 128:
+                px[x, y] = (0, 0, 0, 0)
+                continue
+            key = (r, g, b)
+            mapped = cache.get(key)
+            if mapped is None:
+                best = palette[0]
+                best_d = 10**12
+                for pr, pg, pb in palette:
+                    dr = r - pr
+                    dg = g - pg
+                    db = b - pb
+                    d = 2 * dr * dr + 4 * dg * dg + 3 * db * db
+                    if d < best_d:
+                        best_d = d
+                        best = (pr, pg, pb)
+                cache[key] = best
+                mapped = best
+            px[x, y] = (mapped[0], mapped[1], mapped[2], 255)
+    return out
+
+
+def resize_sprite(rgba, target_w: int, target_h: int, pixel_art: bool = False):
+    from PIL import Image
+
+    if pixel_art:
+        return pixelize_rgba(rgba, target_w, target_h)
+    return rgba.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+
+def process_strip(rgba, frames: int, target_h: int, pixel_art: bool = False, cell_w_override: int = 0):
     from PIL import Image
 
     w, h = rgba.size
@@ -515,23 +676,26 @@ def process_strip(rgba, frames: int, target_h: int):
     max_w = max(c.size[0] for c in cells)
     max_h = max(c.size[1] for c in cells)
     scale = target_h / max_h
-    out_cw = max(1, round(max_w * scale))
+    out_cw = cell_w_override if cell_w_override > 0 else max(1, round(max_w * scale))
     sheet = Image.new("RGBA", (out_cw * frames, target_h), (0, 0, 0, 0))
     for i, c in enumerate(cells):
         rw = max(1, round(c.size[0] * scale))
         rh = max(1, round(c.size[1] * scale))
-        resized = c.resize((rw, rh), Image.Resampling.LANCZOS)
+        resized = resize_sprite(c, rw, rh, pixel_art=pixel_art)
         sheet.paste(resized, (i * out_cw + (out_cw - rw) // 2, target_h - rh), resized)
     return sheet, out_cw, target_h
 
 
-def export_sprites_from_manifest(manifest: dict, manifest_dir: Path) -> dict:
+def export_sprites_from_manifest(manifest: dict, manifest_dir: Path, force_pixel_art: bool = False, fmt_override: str | None = None) -> dict:
     from PIL import Image
 
     raw_dir = manifest_dir / manifest.get("rawDir", "art/raw")
     out_dir = manifest_dir / manifest.get("outDir", "sprites")
     out_dir.mkdir(parents=True, exist_ok=True)
     quality = int(manifest.get("webpQuality", 86))
+    default_pixel_art = force_pixel_art or bool(manifest.get("pixelArt", False))
+    default_fmt = (fmt_override or manifest.get("format", "png" if default_pixel_art else "webp")).lower()
+    palette_cache: dict[str, list[tuple[int, int, int]]] = {}
     out_manifest: dict[str, dict] = {}
     total_bytes = 0
 
@@ -550,23 +714,36 @@ def export_sprites_from_manifest(manifest: dict, manifest_dir: Path) -> dict:
         mode = asset.get("mode", "single")
         frames = int(asset.get("frames", 1))
         target_h = int(asset.get("height", 256))
+        pixel_art = force_pixel_art or bool(asset.get("pixelArt", default_pixel_art))
+        fmt = (fmt_override or asset.get("format", default_fmt)).lower()
 
         if mode == "full":
             rgba = img.convert("RGBA")
             w, h = rgba.size
-            out = rgba.resize((max(1, round(w * (target_h / h))), target_h), Image.Resampling.LANCZOS)
+            out = resize_sprite(rgba, max(1, round(w * (target_h / h))), target_h, pixel_art=pixel_art)
             fw, fh = out.size
         elif mode == "strip":
-            out, fw, fh = process_strip(key_magenta(img), frames, target_h)
+            out, fw, fh = process_strip(key_magenta(img), frames, target_h, pixel_art=pixel_art)
         else:
             keyed = trim_alpha(key_magenta(img), pad=2)
             w, h = keyed.size
-            out = keyed.resize((max(1, round(w * (target_h / h))), target_h), Image.Resampling.LANCZOS)
+            out = resize_sprite(keyed, max(1, round(w * (target_h / h))), target_h, pixel_art=pixel_art)
             fw, fh = out.size
 
-        out_name = f"{name}.webp"
+        pal_ref = asset.get("paletteReference") or manifest.get("paletteReference")
+        if pal_ref:
+            ref_resolved = str((manifest_dir / pal_ref).resolve())
+            if ref_resolved not in palette_cache:
+                palette_cache[ref_resolved] = extract_palette(Path(ref_resolved))
+            out = lock_palette(out, palette_cache[ref_resolved])
+
+        ext = "png" if fmt == "png" else "webp"
+        out_name = f"{name}.{ext}"
         out_path = out_dir / out_name
-        out.save(out_path, format="WEBP", quality=quality, method=6)
+        if ext == "png":
+            out.save(out_path, format="PNG", optimize=True)
+        else:
+            out.save(out_path, format="WEBP", quality=quality, method=6)
         size = out_path.stat().st_size
         total_bytes += size
         out_manifest[name] = {
@@ -588,7 +765,12 @@ def export_sprites_from_manifest(manifest: dict, manifest_dir: Path) -> dict:
 
 def cmd_export(args: argparse.Namespace) -> None:
     manifest, manifest_dir = load_manifest(Path(args.manifest))
-    export_sprites_from_manifest(manifest, manifest_dir)
+    export_sprites_from_manifest(
+        manifest,
+        manifest_dir,
+        force_pixel_art=bool(getattr(args, "pixel_art", False)),
+        fmt_override=getattr(args, "format", None),
+    )
 
 
 def pcm_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1, sample_width: int = 2) -> bytes:
@@ -898,8 +1080,10 @@ def main(argv: list[str] | None = None) -> None:
     p_rn.add_argument("--export", action="store_true", help="Also run local chroma-key WebP exporter")
     p_rn.set_defaults(func=cmd_run_now)
 
-    p_ex = sub.add_parser("export", help="Locally key #FF00FF, despill, slice strips, and export WebPs")
+    p_ex = sub.add_parser("export", help="Locally key #FF00FF, despill, slice strips, and export WebP/PNG")
     p_ex.add_argument("manifest", help="Path to assets.json")
+    p_ex.add_argument("--pixel-art", action="store_true", help="Use contrast-aware pixel-art downscaling (preserves 1px outlines, binary alpha)")
+    p_ex.add_argument("--format", choices=["webp", "png"], help="Override output image format (default: png for pixelArt, webp otherwise)")
     p_ex.set_defaults(func=cmd_export)
 
     p_mu = sub.add_parser("music", help="Generate music/jingles via Lyria 3 (lyria-3-clip-preview / lyria-3-pro-preview / lyria-3.5)")

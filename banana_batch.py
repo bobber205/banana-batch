@@ -183,14 +183,15 @@ def estimate_manifest(manifest: dict, assets: list[dict]) -> dict:
 
 
 def api_json(url: str, key: str, payload: dict | None = None, method: str | None = None, timeout: int = 120) -> dict:
-    sep = "&" if "?" in url else "?"
-    full_url = f"{url}{sep}key={key}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"x-goog-api-key": key}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
-        full_url,
+        url,
         data=data,
         method=method or ("POST" if data is not None else "GET"),
-        headers={"Content-Type": "application/json"} if data is not None else {},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -202,12 +203,13 @@ def api_json(url: str, key: str, payload: dict | None = None, method: str | None
 
 def upload_jsonl_file(jsonl_path: Path, key: str) -> str:
     raw = jsonl_path.read_bytes()
-    url = f"{API_BASE}/upload/v1beta/files?uploadType=media&key={key}"
+    url = f"{API_BASE}/upload/v1beta/files?uploadType=media"
     req = urllib.request.Request(
         url,
         data=raw,
         method="POST",
         headers={
+            "x-goog-api-key": key,
             "Content-Type": "application/jsonl",
             "X-Goog-Upload-Protocol": "raw",
             "X-Goog-Upload-File-Name": jsonl_path.name,
@@ -235,6 +237,9 @@ def save_inline_image(response_body: dict, out_dir: Path, asset_name: str) -> Pa
                 mime = inline.get("mimeType") or inline.get("mime_type") or "image/jpeg"
                 ext = ".jpg" if ("jpeg" in mime or "jpg" in mime) else ".png"
                 out_path = out_dir / f"{asset_name}{ext}"
+                for old in (".jpg", ".jpeg", ".png", ".webp"):
+                    if old != ext:
+                        (out_dir / f"{asset_name}{old}").unlink(missing_ok=True)
                 out_path.write_bytes(base64.b64decode(inline["data"]))
                 return out_path
     return None
@@ -339,8 +344,9 @@ def cmd_fetch(args: argparse.Namespace) -> None:
     raw_dir = manifest_dir / manifest.get("rawDir", "art/raw")
     model = meta.get("model") or manifest.get("model", DEFAULT_MODEL)
 
-    dl_url = f"{API_BASE}/download/v1beta/{out_file}:download?alt=media&key={key}"
-    with urllib.request.urlopen(dl_url, timeout=180) as dl:
+    dl_url = f"{API_BASE}/download/v1beta/{out_file}:download?alt=media"
+    dl_req = urllib.request.Request(dl_url, headers={"x-goog-api-key": key})
+    with urllib.request.urlopen(dl_req, timeout=180) as dl:
         lines = dl.read().decode("utf-8").splitlines()
 
     tot_in = tot_think = tot_img = 0
@@ -391,9 +397,15 @@ def cmd_run_now(args: argparse.Namespace) -> None:
 
     tot_in = tot_think = tot_img = 0
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as ex:
-        futs = [ex.submit(worker, a) for a in assets]
+        futs = {ex.submit(worker, a): a["name"] for a in assets}
+        failed = []
         for fut in as_completed(futs):
-            name, out_path, u = fut.result()
+            try:
+                name, out_path, u = fut.result()
+            except Exception as exc:
+                failed.append(futs[fut])
+                print(f"ERR {futs[fut]:26s} -> {exc}")
+                continue
             pin = u.get("promptTokenCount", 0)
             th = u.get("thoughtsTokenCount", 0)
             img = u.get("candidatesTokenCount", 0)
@@ -404,9 +416,11 @@ def cmd_run_now(args: argparse.Namespace) -> None:
             print(f"OK  {name:26s} -> {out_path.name if out_path else 'NONE'} | ${c:.4f}")
 
     total = compute_cost(model, "standard", tot_in, tot_think, tot_img)
-    print(f"TOTAL ({len(assets)} assets, Standard tier): ${total:.4f}")
+    print(f"TOTAL ({len(assets) - len(failed)}/{len(assets)} assets, Standard tier): ${total:.4f}")
     if args.export:
         export_sprites_from_manifest(manifest, manifest_dir)
+    if failed:
+        raise SystemExit(f"FAILED: {', '.join(failed)}")
 
 
 # --- Local Pillow chroma-key, despill, column-run strip slicing, and 2x WebP exporter ---
@@ -674,12 +688,20 @@ def cmd_music(args: argparse.Namespace) -> None:
 
     total_cost = 0.0
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futs = [pool.submit(worker, t) for t in tracks]
+        futs = {pool.submit(worker, t): t["name"] for t in tracks}
+        failed = []
         for fut in as_completed(futs):
-            name, dest, cost = fut.result()
+            try:
+                name, dest, cost = fut.result()
+            except Exception as exc:
+                failed.append(futs[fut])
+                print(f"ERR {futs[fut]:30s} -> {exc}")
+                continue
             total_cost += cost
             print(f"OK  {name:30s} -> {dest} (~${cost:.4f})")
-    print(f"Generated {len(tracks)} music tracks | est. cost: ~${total_cost:.4f}")
+    print(f"Generated {len(tracks) - len(failed)}/{len(tracks)} music tracks | est. cost: ~${total_cost:.4f}")
+    if failed:
+        raise SystemExit(f"FAILED: {', '.join(failed)}")
 
 
 def build_tts_request(manifest: dict, line: dict) -> dict:
@@ -774,14 +796,22 @@ def cmd_tts(args: argparse.Namespace) -> None:
 
     tot_in = tot_out = 0
     with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        futs = [pool.submit(worker, ln) for ln in lines]
+        futs = {pool.submit(worker, ln): ln["name"] for ln in lines}
+        failed = []
         for fut in as_completed(futs):
-            name, dest, in_tok, out_tok = fut.result()
+            try:
+                name, dest, in_tok, out_tok = fut.result()
+            except Exception as exc:
+                failed.append(futs[fut])
+                print(f"ERR {futs[fut]:30s} -> {exc}")
+                continue
             tot_in += in_tok
             tot_out += out_tok
             print(f"OK  {name:30s} -> {dest}")
     cost = (tot_in * rates["input"] + tot_out * rates["audio"]) / 1_000_000
-    print(f"Generated {len(lines)} TTS clips | tokens: in={tot_in} audio_out={tot_out} | cost: ${cost:.5f}")
+    print(f"Generated {len(lines) - len(failed)}/{len(lines)} TTS clips | tokens: in={tot_in} audio_out={tot_out} | cost: ${cost:.5f}")
+    if failed:
+        raise SystemExit(f"FAILED: {', '.join(failed)}")
 
 
 def cmd_credits(args: argparse.Namespace) -> None:
@@ -798,12 +828,13 @@ def cmd_credits(args: argparse.Namespace) -> None:
         raise SystemExit(1) from exc
 
     # 2. Zero-cost Files API upload + immediate delete probe (triggers HTTP 402 if prepay credits are depleted)
-    upload_url = f"{API_BASE}/upload/v1beta/files?uploadType=media&key={key}"
+    upload_url = f"{API_BASE}/upload/v1beta/files?uploadType=media"
     req = urllib.request.Request(
         upload_url,
         data=b"{}\n",
         method="POST",
         headers={
+            "x-goog-api-key": key,
             "Content-Type": "application/jsonl",
             "X-Goog-Upload-Protocol": "raw",
             "X-Goog-Upload-File-Name": "banana-batch-credit-probe.jsonl",

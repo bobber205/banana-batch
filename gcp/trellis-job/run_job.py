@@ -22,6 +22,8 @@ from pathlib import Path
 os.environ.setdefault("ATTN_BACKEND", "xformers")
 os.environ.setdefault("SPCONV_ALGO", "native")
 os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "8.9")
+if "/app/TRELLIS" not in sys.path:
+    sys.path.insert(0, "/app/TRELLIS")
 
 GCS_ROOT = Path(os.environ.get("GCS_MOUNT", "/mnt/gcs"))
 LOCAL_HF = Path("/tmp/hf")

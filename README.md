@@ -3,7 +3,7 @@
 Reusable **Gemini Media CLI** for personal projects (games, macOS apps, web projects) — covering **Nano Banana 3** (2D sprites & art), **Lyria 3** (music & stingers), and **Gemini TTS** (voices & announcer lines) using one `GEMINI_API_KEY`.
 
 - **2D Sprites (`gemini-nano-banana-3`):** **50% cheaper** via the Gemini Batch API (`submit` → `status` → `fetch`), shared `style` + multimodal `styleReference` for consistency, and zero-halo offline `#FF00FF` chroma-keying + strip slicing + 2x WebP export (`export`).
-- **3D Meshes (`mesh` / `glb` via GCP Cloud Run L4 TRELLIS):** Convert single or multi-view `banana-batch` PNGs into textured `.glb` 3D models on a zero-idle serverless NVIDIA L4 GPU (`$0/hr` idle, `~$0.04–$0.10/model`), with optional 4-angle headless Blender previews (`--preview`).
+- **3D Meshes (`mesh` / `glb` via GCP Cloud Run Blackwell / L4):** Convert `banana-batch` PNGs into high-detail PBR `.glb` 3D models on zero-idle serverless GPUs (`$0/hr` idle) — supporting **Microsoft TRELLIS.2-4B** (`1024_cascade` / `1536_cascade`, `0.5× NVIDIA RTX PRO 6000` 48 GB VRAM, recommended!), **Tencent Hunyuan3D-2.1**, and legacy **TRELLIS-1** (`NVIDIA L4`), with multi-model single-boot batching and 4-angle headless Blender previews (`--preview`).
 - **Music & Jingles (`lyria-3-clip-preview` / `lyria-3-pro-preview` / `lyria-3.5`):** Parallel stereo MP3 generation for title themes, stage loops, ambient beds, and musical stingers (`music`).
 - **Voice & Announcer Lines (`gemini-2.5-flash-preview-tts` / `gemini-3.8-flash-tts`):** Single-speaker and multi-speaker dialogue/callouts with automatic raw `audio/L16` PCM → playable `.wav` wrapping (`tts`).
 - **Zero SDK dependencies:** pure Python 3 stdlib + `Pillow` (for local WebP sprite export).
@@ -136,13 +136,36 @@ Instead, follow this 3-stage recipe (all 2D renders via 50%-off `banana-batch su
 | `lyria-3-pro-preview` / `lyria-3.5` | Flat per full track (~3 min) | **$0.08 / song** |
 | `gemini-2.5-flash-preview-tts` | `$0.50/1M` in, `$10/1M` audio out (~25 tok/s) | **~$0.0003–$0.001 / line** |
 
-### 3D Meshes (`mesh` / `glb` on GCP Cloud Run L4)
+#### Lessons Learned: Next-Gen Blackwell 3D Engines (`TRELLIS.2-4B` vs. `Hunyuan3D-2.1` vs. `TRELLIS-1`)
+
+Real-world head-to-head testing on stylized Nintendo/toybox characters (`edward-front34.png`) on **`0.5× NVIDIA RTX PRO 6000 Blackwell`** (`48 GB VRAM`, `us-central1`) produced clear winners and critical engineering rules:
+
+1. **Engine Winner — Microsoft `TRELLIS.2-4B` (`gcp/trellis2-job/`):**
+   - **Why it won decisively:** `1024³–1536³` O-Voxel geometry + native PBR predictor preserved chunky quilted puffer jackets, silver zippers, 3D sculpted boot laces & treads, crisp spiky hair tufts, and soft matte skin/fabric roughness out of the box (zero glossy plastic glare).
+   - **Why `Hunyuan3D-2.1` (`gcp/hunyuan3d-job/`) lost on stylized toybox art:** Its PBR painter over-estimated shininess on stylized highlights (`roughness ~0.15–0.25`, giving skin/jackets a wet-plastic sheen) and its 40k-tri remesh smoothed out puffy clothing baffles and boots. *(Still useful if you ever need lighter 40k-tri watertight meshes with zero HF gating — and Three.js roughness clamping `>= 0.72` fixes the shine.)*
+   - **Why legacy `TRELLIS-1` (`gcp/trellis-job/`) is retired for hero characters:** Its internal `64³` voxel cap + baked splat textures causes clay-like/melted faces and hair even at 2048px.
+
+2. **`1024_cascade` vs. `1536_cascade` & 2D Input Hygiene:**
+   - **3/4 perspective inputs only:** Flat orthographic 2D art (e.g., head-on windmill blades) causes 3D generators to extrude flat dark boxes; always generate 3/4 perspective concept views with real depth cues.
+   - **Check tiny 2D facial details before `1536_cascade`:** `1536_cascade` is so high-resolution that tiny 4–8 px dark notches in 2D art (like a small gap between cartoon front teeth) can get over-sculpted into an unintended upper-lip notch! Either smooth tiny dark gaps in the 2D mouth crop first, or batch `1024_cascade` + 2 `1536_cascade` seeds in **one** GPU boot (`+$0.05` per extra variant).
+   - **`1024_cascade` sweet spot:** ~30% faster (`~101s` vs `~148s`), ~95k tris, and naturally generalizes tiny 2D quirks cleanly; use `1536_cascade` for hero close-ups after checking the 2D face crop.
+
+3. **Cloud Run Blackwell (`0.5× RTX PRO 6000`) & Cloud Build Gotchas (Already Baked Into `gcp/*/run_job.py`):**
+   - **Fractional GPU requires `gcloud beta`:** Deploy with `gcloud beta run jobs deploy ... --gpu=0.5 --gpu-type=nvidia-rtx-pro-6000 --no-gpu-zonal-redundancy --cpu=10 --memory=40Gi --max-retries=0`.
+   - **NVIDIA MIG `2g.48gb` crash fix:** Fractional `0.5×` RTX PRO 6000 runs as an NVIDIA MIG slice, which does **not** support CUDA VMM. You **MUST** unset `PYTORCH_CUDA_ALLOC_CONF` (`expandable_segments:True` crashes with `RuntimeError: CUDA driver error: operation not supported` on first `.to("cuda")`).
+   - **Never `mmap` weights directly over GCSFuse:** `safetensors` / `torch.load` random seeks over GCSFuse stall for 15–20 minutes! Instead, parallel-stage **only required checkpoints** (`ThreadPoolExecutor(8)` × `16 MB` sequential reads — skipping unused `shape_enc`/`tex_enc` and duplicate `pytorch_model.bin`) into `/tmp`, load onto GPU VRAM (`low_vram=False`), and immediately delete `/tmp/hf` (or use two-phase staging for Hunyuan3D: Shape → free `/tmp` → Paint).
+   - **Cloud Build `E2_HIGHCPU_8` (8 GB RAM) limits:** Always keep `MAX_JOBS=2` (`MAX_JOBS=3` OOM-thrashes `nvcc` while compiling `CuMesh`), target `TORCH_CUDA_ARCH_LIST="12.0"` only for Blackwell, and never `import flex_gemm` in CPU-only Dockerfile build checks (it calls `torch.cuda.get_device_name()` on import).
+   - **Ungated `BiRefNet` swap + offline GCS cache:** Patch `pipeline.json` in `/tmp` from gated `briaai/RMBG-2.0` → ungated `ZhengPeng7/BiRefNet`. Only `facebook/dinov3-vitl16-pretrain-lvd1689m` needs a one-time HF approval, after which all weights run offline from GCS forever.
+   - **Hot-patchable runners:** Run `exec python /mnt/gcs/scripts/run_job_v2.py` from GCS so runner logic tweaks take 2 seconds and `$0` without rebuilding Docker images.
+
+### 3D Meshes Pricing (`mesh` / `glb` on GCP Cloud Run)
 
 | Resource | Billing | Typical Cost |
 | --- | --- | --- |
-| Active Cloud Run Job (`1× L4 non-zonal`, `4 vCPU`, `16 GiB`) | `~$0.00029 / sec` (scales to 0 on exit) | **~$0.04–$0.10 / `.glb`** |
+| Active Blackwell Job (`0.5× RTX PRO 6000` · 48 GB VRAM · 10 vCPU · 40 GiB) | `~$0.00045 / sec` (`~$0.027 / min`, scales to 0 on exit) | **~$0.08–$0.14 / `.glb`** (batched 3–5 models) |
+| Active Legacy L4 Job (`1× L4 non-zonal`, `4 vCPU`, `16 GiB`) | `~$0.00029 / sec` (scales to 0 on exit) | **~$0.04–$0.10 / `.glb`** |
 | Idle compute | Scaled to zero | **$0.00 / month** |
-| GCS weights cache (~3.1 GiB) + Artifact Registry (~8.8 GB) | Storage only (deletable anytime) | **~$0.83 / month** |
+| Single Blackwell engine storage (AR image + GCS weights) | Storage only (deletable anytime) | **~$1.40–$1.60 / month** |
 
 ## Tests
 

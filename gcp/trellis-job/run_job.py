@@ -121,6 +121,7 @@ def _collect_specs() -> list[dict]:
                     "simplify": float(item.get("simplify", 0.95)),
                     "tex_size": int(item.get("tex_size", 1024)),
                     "seed": int(item.get("seed", 42)),
+                    "steps": int(item.get("steps", 12)),
                     "mv_algo": str(item.get("multiimage_algo", "stochastic")).strip() or "stochastic",
                 }
             )
@@ -141,6 +142,7 @@ def _collect_specs() -> list[dict]:
             "simplify": float(os.environ.get("SIMPLIFY", "0.95")),
             "tex_size": int(os.environ.get("TEX_SIZE", "1024")),
             "seed": int(os.environ.get("SEED", "42")),
+            "steps": int(os.environ.get("STEPS", "12")),
             "mv_algo": os.environ.get("MULTIIMAGE_ALGO", "stochastic").strip() or "stochastic",
         }
     ]
@@ -189,7 +191,7 @@ def main() -> int:
         )
         print(
             f"[TRELLIS-GCP] [{idx}/{len(specs)}] {spec['name']} | {mode_label} | "
-            f"simplify={spec['simplify']} tex={spec['tex_size']} seed={spec['seed']}"
+            f"simplify={spec['simplify']} tex={spec['tex_size']} steps={spec['steps']} seed={spec['seed']}"
         )
 
         images = [Image.open(p) for p in in_paths]
@@ -198,15 +200,15 @@ def main() -> int:
             outputs = pipeline.run(
                 images[0],
                 seed=spec["seed"],
-                sparse_structure_sampler_params={"steps": 12, "cfg_strength": 7.5},
-                slat_sampler_params={"steps": 12, "cfg_strength": 3.0},
+                sparse_structure_sampler_params={"steps": spec["steps"], "cfg_strength": 7.5},
+                slat_sampler_params={"steps": spec["steps"], "cfg_strength": 3.0},
             )
         else:
             outputs = pipeline.run_multi_image(
                 images,
                 seed=spec["seed"],
-                sparse_structure_sampler_params={"steps": 12, "cfg_strength": 7.5},
-                slat_sampler_params={"steps": 12, "cfg_strength": 3.0},
+                sparse_structure_sampler_params={"steps": spec["steps"], "cfg_strength": 7.5},
+                slat_sampler_params={"steps": spec["steps"], "cfg_strength": 3.0},
                 mode=spec["mv_algo"],
             )
         print(f"[TRELLIS-GCP]   Inference finished in {time.monotonic() - t_gen0:.1f}s")

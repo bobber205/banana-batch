@@ -1170,6 +1170,7 @@ def cmd_mesh(args: argparse.Namespace) -> None:
                 "simplify": float(entry.get("simplify", manifest.get("simplify", 0.95))),
                 "tex_size": int(entry.get("textureSize", manifest.get("textureSize", 1024))),
                 "seed": int(entry.get("seed", manifest.get("seed", 42))),
+                "steps": int(entry.get("steps", manifest.get("steps", 12))),
                 "multiimage_algo": str(entry.get("multiimageAlgo", manifest.get("multiimageAlgo", "stochastic"))),
             }
         )
@@ -1188,6 +1189,7 @@ def cmd_mesh(args: argparse.Namespace) -> None:
                 "simplify": item["simplify"],
                 "tex_size": item["tex_size"],
                 "seed": item["seed"],
+                "steps": item["steps"],
                 "multiimage_algo": item["multiimage_algo"],
             }
             for item in prepared

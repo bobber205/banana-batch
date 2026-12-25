@@ -23,7 +23,9 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+# NOTE: Cloud Run fractional 0.5x RTX PRO 6000 uses NVIDIA MIG (2g.48gb), which
+# does NOT support CUDA VMM (expandable_segments:True -> CUDA driver error: operation not supported).
+os.environ.pop("PYTORCH_CUDA_ALLOC_CONF", None)
 os.environ.setdefault("ATTN_BACKEND", "flash_attn")
 os.environ.setdefault("SPARSE_ATTN_BACKEND", "flash_attn")
 os.environ.setdefault("SPARSE_CONV_BACKEND", "flex_gemm")

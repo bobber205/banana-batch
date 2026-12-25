@@ -23,7 +23,9 @@ import tempfile
 import time
 from pathlib import Path
 
-os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+# NOTE: Cloud Run fractional 0.5x RTX PRO 6000 uses NVIDIA MIG (2g.48gb), which
+# does NOT support CUDA VMM (expandable_segments:True -> CUDA driver error: operation not supported).
+os.environ.pop("PYTORCH_CUDA_ALLOC_CONF", None)
 
 REPO_ROOT = Path("/app/Hunyuan3D-2.1")
 os.chdir(REPO_ROOT)
@@ -74,6 +76,18 @@ def _stage_caches() -> None:
         print("[HY3D-2.1] All model repos staged locally -> HF_HUB_OFFLINE=1")
     elif staged_all:
         print("[HY3D-2.1] All primary repos staged locally (keeping online fallback for small helper configs)")
+
+    # Hunyuan3D-2.1's smart_load_model checks ~/.cache/hy3dgen/tencent/Hunyuan3D-2.1 directly!
+    snaps_dir = LOCAL_HF / "hub" / "models--tencent--Hunyuan3D-2.1" / "snapshots"
+    if snaps_dir.exists():
+        snaps = sorted([p for p in snaps_dir.iterdir() if p.is_dir()])
+        if snaps:
+            hy_cache_parent = Path.home() / ".cache" / "hy3dgen" / "tencent"
+            hy_cache_parent.mkdir(parents=True, exist_ok=True)
+            hy_link = hy_cache_parent / "Hunyuan3D-2.1"
+            if not hy_link.exists():
+                os.symlink(snaps[-1].resolve(), hy_link)
+                print(f"[HY3D-2.1] Linked {hy_link} -> GCSFuse snapshot (0s load!)")
 
 
 def _collect_specs() -> list[dict]:

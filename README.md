@@ -3,6 +3,7 @@
 Reusable **Gemini Media CLI** for personal projects (games, macOS apps, web projects) — covering **Nano Banana 3** (2D sprites & art), **Lyria 3** (music & stingers), and **Gemini TTS** (voices & announcer lines) using one `GEMINI_API_KEY`.
 
 - **2D Sprites (`gemini-nano-banana-3`):** **50% cheaper** via the Gemini Batch API (`submit` → `status` → `fetch`), shared `style` + multimodal `styleReference` for consistency, and zero-halo offline `#FF00FF` chroma-keying + strip slicing + 2x WebP export (`export`).
+- **3D Meshes (`mesh` / `glb` via GCP Cloud Run L4 TRELLIS):** Convert single or multi-view `banana-batch` PNGs into textured `.glb` 3D models on a zero-idle serverless NVIDIA L4 GPU (`$0/hr` idle, `~$0.04–$0.10/model`), with optional 4-angle headless Blender previews (`--preview`).
 - **Music & Jingles (`lyria-3-clip-preview` / `lyria-3-pro-preview` / `lyria-3.5`):** Parallel stereo MP3 generation for title themes, stage loops, ambient beds, and musical stingers (`music`).
 - **Voice & Announcer Lines (`gemini-2.5-flash-preview-tts` / `gemini-3.8-flash-tts`):** Single-speaker and multi-speaker dialogue/callouts with automatic raw `audio/L16` PCM → playable `.wav` wrapping (`tts`).
 - **Zero SDK dependencies:** pure Python 3 stdlib + `Pillow` (for local WebP sprite export).
@@ -86,6 +87,35 @@ banana-batch tts examples/tts.json --only announcer-ready-go
 - **Multi-speaker:** Pass `"speakers": {"Guide": "Kore", "Player": "Puck"}` in a line entry and format `"text"` with `Guide: ...` / `Player: ...` lines.
 - **Auto-WAV:** Gemini TTS returns headerless 16-bit LE PCM (`audio/L16; rate=24000`); `banana-batch tts` automatically wraps it in a standard RIFF/WAV header.
 
+### 3D Meshes (`mesh` / `glb` via GCP Cloud Run L4 TRELLIS)
+
+Convert one or more transparent `banana-batch` PNG renders into a textured 360° `.glb` 3D model using open-source **Microsoft TRELLIS** (`microsoft/TRELLIS-image-large`) running on a private, zero-idle **Google Cloud Run Job** (`1× NVIDIA L4`, scales immediately to `$0/hr` on exit).
+
+```sh
+# Dry-run cost estimate (offline, $0):
+banana-batch mesh examples/meshes.json --estimate
+
+# Convert a single-view or multi-view model (alias: glb):
+banana-batch mesh examples/meshes.json --only hero-single-view --preview
+banana-batch glb  examples/meshes.json --only hero-multi-view --preview
+```
+
+- **Manifest (`examples/meshes.json`):** Each entry in `"models"` accepts either `"image": "front.png"` (single-view) or `"images": ["front.png", "back.png", "side.png"]` (multi-view via `pipeline.run_multi_image(..., mode="stochastic" | "multidiffusion")`).
+- **Default GCP config:** Set `project`, `region`, `job`, and `bucket` in `meshes.json`, via CLI flags (`--project`, `--region`, `--job`, `--bucket`), or once in `~/.config/banana-batch/.env` (`BANANA_GCP_PROJECT`, `BANANA_GCP_REGION`, `BANANA_GCP_JOB`, `BANANA_GCP_BUCKET`).
+- **Local 4-angle inspection:** Pass `--preview` (requires `blender` on `PATH`) to render `front`, `front34`, `side`, and `back` PNGs into `<outDir>/previews/` without opening a GUI.
+- **Reusable Cloud Run container:** Source lives in `gcp/trellis-job/` (`Dockerfile`, `cloudbuild.yaml`, `run_job.py`). Uses `HF_HUB_OFFLINE=1` with weights cached in GCS (staged sequentially to local `/tmp` RAM disk to avoid `safetensors` random `mmap()` slowdown over `gcsfuse`) and caches compiled CUDA JIT extensions + DINOv2 back to GCS after the first run.
+- **Cost guardrails:** Cloud Run Jobs have **no public URL**, scale to **0** immediately (`$0/hr` idle), and should always be deployed with `--no-gpu-zonal-redundancy --max-retries=0 --task-timeout=600s` plus a GCP Billing Budget alert (`--credit-types-treatment=exclude-all-credits`).
+
+#### Lessons Learned: Portrait-First Style Locking for 3D Characters
+
+When turning real-life photos into stylized 3D game characters (e.g., *Link's Awakening* / Nintendo toybox vinyl figures), **do NOT generate the full-body character directly from the raw photo in one step** — heavy outfit + prop prompts cause the image model to drift back toward realistic/Pixar facial features (white sclera, eyelashes, realistic skin) that clash with stylized HUD portraits.
+
+Instead, follow this 3-stage recipe (all 2D renders via 50%-off `banana-batch submit`):
+
+1. **Bust Portrait First (`<char>-portrait`):** Generate the head-and-shoulders portrait from `[styleReference, real_photo]` first. Put explicit face/eye rules **directly inside the asset prompt** (not just manifest-level `style`), e.g. *"pure solid glossy black vertical oval button eyes with ZERO white sclera and ZERO eyelashes"*.
+2. **Full-Body Hero Locked to the Portrait (`<char>-front34`):** Pass **both** the world/pose anchor **and** `<char>-portrait.jpg` in `styleReference`, plus the raw photo in `references` for lower-body outfit details, and repeat the exact eye/face rules inside the asset prompt.
+3. **Locked Multi-View Views (Optional):** Never generate back/side views independently from the raw photo — lock `styleReference` to the approved `<char>-front34.jpg` so proportions, props, and hood/hair align verbatim before calling `banana-batch mesh`.
+
 ## Pricing Reference
 
 ### Images (`gemini-nano-banana-3`)
@@ -105,6 +135,14 @@ banana-batch tts examples/tts.json --only announcer-ready-go
 | `lyria-3-clip-preview` | Flat per 30s stereo MP3 | **$0.04 / clip** |
 | `lyria-3-pro-preview` / `lyria-3.5` | Flat per full track (~3 min) | **$0.08 / song** |
 | `gemini-2.5-flash-preview-tts` | `$0.50/1M` in, `$10/1M` audio out (~25 tok/s) | **~$0.0003–$0.001 / line** |
+
+### 3D Meshes (`mesh` / `glb` on GCP Cloud Run L4)
+
+| Resource | Billing | Typical Cost |
+| --- | --- | --- |
+| Active Cloud Run Job (`1× L4 non-zonal`, `4 vCPU`, `16 GiB`) | `~$0.00029 / sec` (scales to 0 on exit) | **~$0.04–$0.10 / `.glb`** |
+| Idle compute | Scaled to zero | **$0.00 / month** |
+| GCS weights cache (~3.1 GiB) + Artifact Registry (~8.8 GB) | Storage only (deletable anytime) | **~$0.83 / month** |
 
 ## Tests
 

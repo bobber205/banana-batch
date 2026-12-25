@@ -21,7 +21,10 @@ import json
 import mimetypes
 import os
 import re
+import shutil
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 import wave
@@ -32,6 +35,14 @@ API_BASE = "https://generativelanguage.googleapis.com"
 DEFAULT_MODEL = "gemini-nano-banana-3"
 DEFAULT_MUSIC_MODEL = "lyria-3-clip-preview"
 DEFAULT_TTS_MODEL = "gemini-2.5-flash-preview-tts"
+DEFAULT_GCP_REGION = "us-central1"
+DEFAULT_GCP_JOB = "trellis-l4-job"
+
+# Estimated GCP Cloud Run L4 (non-zonal, 4 vCPU, 16 GiB RAM) billing rate (USD/sec)
+# GPU $0.0001867/s + 4 vCPU ~$0.000072/s + 16 GiB ~$0.000032/s ≈ $0.00029/s
+GCP_L4_COST_PER_SEC = 0.00029
+MESH_EST_SECS_SINGLE_WARM = 110.0
+MESH_EST_SECS_MULTI_WARM = 135.0
 
 # Flat per-track pricing (USD) for Lyria 3 music generation (no Batch API)
 MUSIC_PRICING = {
@@ -73,9 +84,9 @@ CHROMA_SUFFIX = (
 )
 
 
-def load_api_key(env_file: str | None = None) -> str:
-    if os.environ.get("GEMINI_API_KEY"):
-        return os.environ["GEMINI_API_KEY"].strip()
+def load_env_value(var_name: str, env_file: str | None = None) -> str | None:
+    if os.environ.get(var_name):
+        return os.environ[var_name].strip()
     candidates = []
     if env_file:
         candidates.append(Path(env_file))
@@ -85,14 +96,22 @@ def load_api_key(env_file: str | None = None) -> str:
         Path(__file__).resolve().parent / ".env.local",
         Path.home() / ".config" / "banana-batch" / ".env",
     ])
+    prefix = f"{var_name}="
     for path in candidates:
         if path.is_file():
             for line in path.read_text().splitlines():
                 s = line.strip()
-                if s.startswith("GEMINI_API_KEY="):
+                if s.startswith(prefix):
                     val = s.split("=", 1)[1].strip().strip("\"'")
                     if val:
                         return val
+    return None
+
+
+def load_api_key(env_file: str | None = None) -> str:
+    val = load_env_value("GEMINI_API_KEY", env_file)
+    if val:
+        return val
     raise SystemExit(
         "Missing GEMINI_API_KEY. Set it in your environment, pass --env-file, or place it in ~/.config/banana-batch/.env"
     )
@@ -996,6 +1015,186 @@ def cmd_tts(args: argparse.Namespace) -> None:
         raise SystemExit(f"FAILED: {', '.join(failed)}")
 
 
+def resolve_mesh_images(entry: dict, manifest_dir: Path) -> list[Path]:
+    raw_imgs = _as_str_list(entry.get("images")) or _as_str_list(entry.get("image"))
+    if not raw_imgs:
+        raise ValueError(f"Model entry '{entry.get('name', '?')}' requires 'image' or 'images'.")
+    return [(manifest_dir / p).resolve() for p in raw_imgs]
+
+
+def estimate_mesh_manifest(manifest: dict, models: list[dict]) -> dict:
+    rows = []
+    total = 0.0
+    for entry in models:
+        imgs = _as_str_list(entry.get("images")) or _as_str_list(entry.get("image"))
+        n_views = max(1, len(imgs))
+        est_sec = MESH_EST_SECS_MULTI_WARM if n_views > 1 else MESH_EST_SECS_SINGLE_WARM
+        cost = est_sec * GCP_L4_COST_PER_SEC
+        total += cost
+        mode = f"multi-view ({n_views})" if n_views > 1 else "single-view"
+        rows.append((entry["name"], mode, est_sec, cost))
+    return {"total": total, "rows": rows, "ratePerSec": GCP_L4_COST_PER_SEC}
+
+
+def build_gcp_mesh_env(
+    entry: dict,
+    manifest: dict,
+    uploaded_rels: list[str],
+    out_rel: str,
+) -> str:
+    simplify = entry.get("simplify", manifest.get("simplify", 0.95))
+    tex_size = entry.get("textureSize", manifest.get("textureSize", 1024))
+    seed = entry.get("seed", manifest.get("seed", 42))
+    pairs = [
+        f"OUTPUT_REL={out_rel}",
+        f"SIMPLIFY={simplify}",
+        f"TEX_SIZE={tex_size}",
+        f"SEED={seed}",
+        "HF_HUB_OFFLINE=1",
+    ]
+    if len(uploaded_rels) == 1:
+        pairs.insert(0, f"INPUT_REL={uploaded_rels[0]}")
+        return ",".join(pairs)
+    # Cloud Run --update-env-vars splits on commas, so use ^@^ delimiter when passing comma-separated INPUT_RELS
+    pairs.insert(0, f"INPUT_RELS={','.join(uploaded_rels)}")
+    algo = entry.get("multiimageAlgo", manifest.get("multiimageAlgo", "stochastic"))
+    pairs.append(f"MULTIIMAGE_ALGO={algo}")
+    return "^@^" + "@".join(pairs)
+
+
+def render_blender_preview(glb_path: Path, preview_dir: Path) -> list[Path]:
+    blender = shutil.which("blender")
+    if not blender:
+        print("WARN: 'blender' not found on PATH; skipping 4-angle preview.")
+        return []
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    stem = glb_path.stem
+    script = f"""
+import bpy, math
+from mathutils import Vector
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath={str(glb_path)!r})
+scene = bpy.context.scene
+scene.render.engine = 'BLENDER_EEVEE'
+scene.render.resolution_x = 512
+scene.render.resolution_y = 512
+world = bpy.data.worlds.new('W')
+scene.world = world
+world.use_nodes = True
+world.node_tree.nodes['Background'].inputs[0].default_value = (0.35, 0.68, 0.97, 1.0)
+world.node_tree.nodes['Background'].inputs[1].default_value = 1.1
+sun_data = bpy.data.lights.new('Sun', type='SUN')
+sun_data.energy = 2.5
+sun = bpy.data.objects.new('Sun', sun_data)
+sun.rotation_euler = (math.radians(45), math.radians(15), math.radians(35))
+scene.collection.objects.link(sun)
+cam_data = bpy.data.cameras.new('Cam')
+cam_data.lens = 45
+cam = bpy.data.objects.new('Cam', cam_data)
+scene.collection.objects.link(cam)
+scene.camera = cam
+views = [
+    ('front34', (1.2, -1.5, 0.55)),
+    ('back',    (0.0,  1.8, 0.55)),
+    ('side',    (1.8,  0.0, 0.35)),
+    ('front',   (0.0, -1.8, 0.45)),
+]
+for name, pos in views:
+    cam.location = Vector(pos)
+    cam.rotation_euler = (Vector((0, 0, 0)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+    scene.render.filepath = str({str(preview_dir)!r} + '/' + {stem!r} + '_' + name + '.png')
+    bpy.ops.render.render(write_still=True)
+"""
+    subprocess.run([blender, "--background", "--python-expr", script], check=True)
+    return [preview_dir / f"{stem}_{v}.png" for v in ("front34", "back", "side", "front")]
+
+
+def cmd_mesh(args: argparse.Namespace) -> None:
+    """Convert single or multi-view reference PNGs to 3D .glb meshes via a zero-idle GCP Cloud Run L4 TRELLIS job."""
+    manifest_path = Path(args.manifest).resolve()
+    manifest_dir = manifest_path.parent
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    models = manifest.get("models", [])
+    if args.only:
+        wanted = {s.strip() for s in args.only.split(",") if s.strip()}
+        models = [m for m in models if m["name"] in wanted]
+    if not models:
+        raise SystemExit("No matching models in manifest.")
+
+    est = estimate_mesh_manifest(manifest, models)
+    if args.estimate:
+        print(f"GCP Cloud Run L4 TRELLIS ({len(models)} models | scales to $0/hr when idle):")
+        for name, mode, sec, cost in est["rows"]:
+            print(f"  {name:30s} {mode:16s} ~{sec:4.0f}s  ~${cost:.4f}")
+        print(f"Estimated total active GPU cost (warm cache): ~${est['total']:.4f}")
+        print("Note: First cold run warming CUDA JIT/DINOv2 takes ~2-3x longer (~$0.10).")
+        return
+
+    project = (
+        args.project
+        or manifest.get("project")
+        or load_env_value("BANANA_GCP_PROJECT", args.env_file)
+    )
+    if not project:
+        raise SystemExit("GCP project required: set 'project' in manifest, pass --project, or set BANANA_GCP_PROJECT in ~/.config/banana-batch/.env")
+    region = args.region or manifest.get("region") or load_env_value("BANANA_GCP_REGION", args.env_file) or DEFAULT_GCP_REGION
+    job = args.job or manifest.get("job") or load_env_value("BANANA_GCP_JOB", args.env_file) or DEFAULT_GCP_JOB
+    bucket = args.bucket or manifest.get("bucket") or load_env_value("BANANA_GCP_BUCKET", args.env_file) or f"shougsledding-3d-{project}"
+
+    out_dir = (manifest_dir / manifest.get("outDir", "models")).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    preview_dir = out_dir / "previews"
+
+    total_cost = 0.0
+    for entry in models:
+        name = entry["name"]
+        img_paths = resolve_mesh_images(entry, manifest_dir)
+        for p in img_paths:
+            if not p.is_file():
+                raise SystemExit(f"Input image not found for '{name}': {p}")
+
+        uploaded_rels = []
+        for idx, p in enumerate(img_paths):
+            in_rel = f"in/{name}_{idx}{p.suffix}"
+            subprocess.run(["gcloud", "storage", "cp", str(p), f"gs://{bucket}/{in_rel}"], check=True)
+            uploaded_rels.append(in_rel)
+
+        out_rel = f"out/{name}.glb"
+        env_arg = build_gcp_mesh_env(entry, manifest, uploaded_rels, out_rel)
+        mode_desc = f"{len(uploaded_rels)}-view multi-image" if len(uploaded_rels) > 1 else "single-view"
+        print(f"[mesh] Running '{name}' ({mode_desc}) on {job} ({region})...")
+        t0 = time.monotonic()
+        subprocess.run(
+            [
+                "gcloud",
+                "run",
+                "jobs",
+                "execute",
+                job,
+                f"--project={project}",
+                f"--region={region}",
+                "--wait",
+                f"--update-env-vars={env_arg}",
+            ],
+            check=True,
+        )
+        elapsed = time.monotonic() - t0
+        cost = elapsed * GCP_L4_COST_PER_SEC
+        total_cost += cost
+
+        dest_glb = out_dir / f"{name}.glb"
+        subprocess.run(["gcloud", "storage", "cp", f"gs://{bucket}/{out_rel}", str(dest_glb)], check=True)
+        size_mb = dest_glb.stat().st_size / (1024 * 1024)
+        print(f"OK  {name:30s} -> {dest_glb} ({size_mb:.2f} MB | {elapsed:.1f}s | est. ${cost:.4f})")
+
+        if args.preview:
+            previews = render_blender_preview(dest_glb, preview_dir)
+            if previews:
+                print(f"    Blender 4-angle previews saved in {preview_dir}")
+
+    print(f"Generated {len(models)} GLB model(s) | Est. total GCP L4 cost: ${total_cost:.4f} (idle: $0.00/hr)")
+
+
 def cmd_credits(args: argparse.Namespace) -> None:
     """Zero-cost preflight check: verify API key, model access, and whether prepayment credits are active."""
     key = load_api_key(args.env_file)
@@ -1099,6 +1298,17 @@ def main(argv: list[str] | None = None) -> None:
     p_tt.add_argument("--workers", type=int, default=4, help="Parallel worker count (default: 4)")
     p_tt.add_argument("--estimate", action="store_true", help="Estimate cost without calling the API")
     p_tt.set_defaults(func=cmd_tts)
+
+    p_me = sub.add_parser("mesh", aliases=["glb"], help="Convert single or multi-view reference PNGs to 3D .glb via zero-idle GCP Cloud Run L4 TRELLIS")
+    p_me.add_argument("manifest", help="Path to meshes.json")
+    p_me.add_argument("--only", help="Comma-separated subset of model names")
+    p_me.add_argument("--project", help="GCP project ID (or BANANA_GCP_PROJECT)")
+    p_me.add_argument("--region", help=f"GCP Cloud Run region (default: {DEFAULT_GCP_REGION})")
+    p_me.add_argument("--job", help=f"Cloud Run Job name (default: {DEFAULT_GCP_JOB})")
+    p_me.add_argument("--bucket", help="GCS bucket mounted by the Cloud Run Job")
+    p_me.add_argument("--estimate", action="store_true", help="Estimate GCP L4 cost without running a job")
+    p_me.add_argument("--preview", action="store_true", help="Render 4-angle PNG contact previews via local headless Blender")
+    p_me.set_defaults(func=cmd_mesh)
 
     args = parser.parse_args(argv)
     args.func(args)

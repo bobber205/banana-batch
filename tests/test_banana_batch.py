@@ -182,6 +182,81 @@ class BananaBatchTests(unittest.TestCase):
             est_one = bb.estimate_manifest(manifest, [{"name": "solo", "prompt": "Draw Mom in ready stance.", "resolution": "1K"}])
             self.assertGreater(est_two["batch"], est_one["batch"])
 
+    def test_mesh_estimate_and_single_vs_multiview_env(self) -> None:
+        manifest = {
+            "project": "demo-proj",
+            "region": "us-central1",
+            "job": "trellis-l4-job",
+            "bucket": "demo-bucket",
+            "simplify": 0.95,
+            "textureSize": 1024,
+            "seed": 42,
+            "models": [
+                {"name": "solo", "image": "export/solo.png"},
+                {
+                    "name": "hero-mv",
+                    "images": ["export/front.png", "export/back.png", "export/side.png"],
+                    "multiimageAlgo": "multidiffusion",
+                },
+            ],
+        }
+        est = bb.estimate_mesh_manifest(manifest, manifest["models"])
+        self.assertEqual(len(est["rows"]), 2)
+        self.assertEqual(est["rows"][0][1], "single-view")
+        self.assertEqual(est["rows"][1][1], "multi-view (3)")
+        self.assertGreater(est["rows"][1][3], est["rows"][0][3])
+
+        env_single = bb.build_gcp_mesh_env(manifest["models"][0], manifest, ["in/solo_0.png"], "out/solo.glb")
+        self.assertIn("INPUT_REL=in/solo_0.png", env_single)
+        self.assertIn("HF_HUB_OFFLINE=1", env_single)
+        self.assertFalse(env_single.startswith("^@^"))
+
+        env_multi = bb.build_gcp_mesh_env(
+            manifest["models"][1],
+            manifest,
+            ["in/hero-mv_0.png", "in/hero-mv_1.png", "in/hero-mv_2.png"],
+            "out/hero-mv.glb",
+        )
+        self.assertTrue(env_multi.startswith("^@^"))
+        self.assertIn("INPUT_RELS=in/hero-mv_0.png,in/hero-mv_1.png,in/hero-mv_2.png", env_multi)
+        self.assertIn("MULTIIMAGE_ALGO=multidiffusion", env_multi)
+
+    def test_mesh_cli_estimate_and_mocked_gcloud_run(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            img1 = tdir / "front.png"
+            img2 = tdir / "back.png"
+            img1.write_bytes(b"png1")
+            img2.write_bytes(b"png2")
+            mpath = tdir / "meshes.json"
+            mpath.write_text(json.dumps({
+                "project": "demo-proj",
+                "bucket": "demo-bucket",
+                "outDir": "out",
+                "models": [
+                    {"name": "anna-mv", "images": ["front.png", "back.png"]},
+                ],
+            }))
+
+            calls = []
+
+            def fake_run(cmd, check=False):
+                calls.append(cmd)
+                # When downloading output GLB, write a dummy file so stat() succeeds
+                if cmd[:3] == ["gcloud", "storage", "cp"] and cmd[3].startswith("gs://"):
+                    Path(cmd[4]).write_bytes(b"glTF" + b"\x00" * 16)
+
+            with patch.object(bb.subprocess, "run", side_effect=fake_run):
+                bb.main(["mesh", str(mpath), "--only", "anna-mv"])
+
+            # 2 uploads + 1 Cloud Run execute + 1 download
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(calls[2][:4], ["gcloud", "run", "jobs", "execute"])
+            self.assertTrue(any("INPUT_RELS=in/anna-mv_0.png,in/anna-mv_1.png" in arg for arg in calls[2]))
+            self.assertTrue((tdir / "out" / "anna-mv.glb").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

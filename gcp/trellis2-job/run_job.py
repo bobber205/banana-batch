@@ -224,9 +224,12 @@ def main() -> int:
 
     t_load0 = time.monotonic()
     pipeline = Trellis2ImageTo3DPipeline.from_pretrained(model_source)
-    # With 48GB+ VRAM (RTX PRO 6000), keep everything resident on GPU for maximum speed!
-    pipeline.low_vram = vram_gb < 36.0
-    pipeline.cuda()
+    # On 48GB VRAM (0.5x RTX PRO 6000), 1024_cascade fits resident (low_vram=False),
+    # while 1536_cascade's CuMesh decode needs low_vram=True so multi-model batches never OOM!
+    needs_1536 = any(s["pipeline_type"] == "1536_cascade" for s in specs)
+    pipeline.low_vram = vram_gb < 36.0 or (needs_1536 and vram_gb < 64.0)
+    if not pipeline.low_vram:
+        pipeline.cuda()
     print(
         f"[TRELLIS.2] Pipeline loaded in {time.monotonic() - t_load0:.1f}s "
         f"(low_vram={pipeline.low_vram})",

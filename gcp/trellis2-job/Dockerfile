@@ -7,7 +7,7 @@ ENV PATH=/usr/local/cuda/bin:${PATH}
 ENV LD_LIBRARY_PATH=/usr/local/cuda/lib64:${LD_LIBRARY_PATH}
 # Target both Ada (L4 sm_89) and Blackwell (RTX PRO 6000 sm_120) in one reusable image!
 ENV TORCH_CUDA_ARCH_LIST="8.9;12.0"
-ENV MAX_JOBS=8
+ENV MAX_JOBS=2
 ENV OPENCV_IO_ENABLE_OPENEXR=1
 ENV PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 

@@ -67,9 +67,11 @@ def _stage_caches() -> None:
         if not ok:
             print(f"[HY3D-2.1] Note: {repo} not found in GCS cache (will fetch online)")
             staged_all = False
-    if staged_all:
+    if staged_all and os.environ.get("FORCE_OFFLINE", "0") == "1":
         os.environ["HF_HUB_OFFLINE"] = "1"
         print("[HY3D-2.1] All model repos staged locally -> HF_HUB_OFFLINE=1")
+    elif staged_all:
+        print("[HY3D-2.1] All primary repos staged locally (keeping online fallback for small helper configs)")
 
 
 def _collect_specs() -> list[dict]:

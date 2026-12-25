@@ -1145,7 +1145,8 @@ def cmd_mesh(args: argparse.Namespace) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     preview_dir = out_dir / "previews"
 
-    total_cost = 0.0
+    # Validate & upload all inputs upfront before launching the L4 GPU job
+    prepared: list[dict] = []
     for entry in models:
         name = entry["name"]
         img_paths = resolve_mesh_images(entry, manifest_dir)
@@ -1156,43 +1157,81 @@ def cmd_mesh(args: argparse.Namespace) -> None:
         uploaded_rels = []
         for idx, p in enumerate(img_paths):
             in_rel = f"in/{name}_{idx}{p.suffix}"
-            subprocess.run(["gcloud", "storage", "cp", str(p), f"gs://{bucket}/{in_rel}"], check=True)
+            subprocess.run(["gcloud", "storage", "cp", str(p), f"gs://{bucket}/{in_rel}", "--quiet"], check=True)
             uploaded_rels.append(in_rel)
 
         out_rel = f"out/{name}.glb"
-        env_arg = build_gcp_mesh_env(entry, manifest, uploaded_rels, out_rel)
-        mode_desc = f"{len(uploaded_rels)}-view multi-image" if len(uploaded_rels) > 1 else "single-view"
-        print(f"[mesh] Running '{name}' ({mode_desc}) on {job} ({region})...")
-        t0 = time.monotonic()
-        subprocess.run(
-            [
-                "gcloud",
-                "run",
-                "jobs",
-                "execute",
-                job,
-                f"--project={project}",
-                f"--region={region}",
-                "--wait",
-                f"--update-env-vars={env_arg}",
-            ],
-            check=True,
+        prepared.append(
+            {
+                "entry": entry,
+                "name": name,
+                "inputs": uploaded_rels,
+                "output": out_rel,
+                "simplify": float(entry.get("simplify", manifest.get("simplify", 0.95))),
+                "tex_size": int(entry.get("textureSize", manifest.get("textureSize", 1024))),
+                "seed": int(entry.get("seed", manifest.get("seed", 42))),
+                "multiimage_algo": str(entry.get("multiimageAlgo", manifest.get("multiimageAlgo", "stochastic"))),
+            }
         )
-        elapsed = time.monotonic() - t0
-        cost = elapsed * GCP_L4_COST_PER_SEC
-        total_cost += cost
 
+    if len(prepared) == 1:
+        item = prepared[0]
+        env_arg = build_gcp_mesh_env(item["entry"], manifest, item["inputs"], item["output"])
+        mode_desc = f"{len(item['inputs'])}-view multi-image" if len(item["inputs"]) > 1 else "single-view"
+        print(f"[mesh] Running '{item['name']}' ({mode_desc}) on {job} ({region})...")
+    else:
+        batch_payload = [
+            {
+                "name": item["name"],
+                "inputs": item["inputs"],
+                "output": item["output"],
+                "simplify": item["simplify"],
+                "tex_size": item["tex_size"],
+                "seed": item["seed"],
+                "multiimage_algo": item["multiimage_algo"],
+            }
+            for item in prepared
+        ]
+        batch_rel = f"in/batch_{int(time.time())}.json"
+        tmp_batch = out_dir / ".banana-mesh-batch.json"
+        tmp_batch.write_text(json.dumps(batch_payload, indent=2), encoding="utf-8")
+        subprocess.run(["gcloud", "storage", "cp", str(tmp_batch), f"gs://{bucket}/{batch_rel}", "--quiet"], check=True)
+        tmp_batch.unlink(missing_ok=True)
+        env_arg = f"BATCH_JSON_REL={batch_rel}"
+        print(f"[mesh] Running {len(prepared)} models in 1 batched L4 job on {job} ({region})...")
+
+    t0 = time.monotonic()
+    subprocess.run(
+        [
+            "gcloud",
+            "run",
+            "jobs",
+            "execute",
+            job,
+            f"--project={project}",
+            f"--region={region}",
+            "--wait",
+            f"--update-env-vars={env_arg}",
+            "--quiet",
+        ],
+        check=True,
+    )
+    elapsed = time.monotonic() - t0
+    total_cost = elapsed * GCP_L4_COST_PER_SEC
+
+    for item in prepared:
+        name = item["name"]
         dest_glb = out_dir / f"{name}.glb"
-        subprocess.run(["gcloud", "storage", "cp", f"gs://{bucket}/{out_rel}", str(dest_glb)], check=True)
+        subprocess.run(["gcloud", "storage", "cp", f"gs://{bucket}/{item['output']}", str(dest_glb), "--quiet"], check=True)
         size_mb = dest_glb.stat().st_size / (1024 * 1024)
-        print(f"OK  {name:30s} -> {dest_glb} ({size_mb:.2f} MB | {elapsed:.1f}s | est. ${cost:.4f})")
+        print(f"OK  {name:30s} -> {dest_glb} ({size_mb:.2f} MB)")
 
         if args.preview:
             previews = render_blender_preview(dest_glb, preview_dir)
             if previews:
                 print(f"    Blender 4-angle previews saved in {preview_dir}")
 
-    print(f"Generated {len(models)} GLB model(s) | Est. total GCP L4 cost: ${total_cost:.4f} (idle: $0.00/hr)")
+    print(f"Generated {len(prepared)} GLB model(s) in {elapsed:.1f}s | Est. total GCP L4 cost: ${total_cost:.4f} (idle: $0.00/hr)")
 
 
 def cmd_credits(args: argparse.Namespace) -> None:

@@ -40,7 +40,7 @@ EST_COST_PER_SEC = float(os.environ.get("EST_COST_PER_SEC", "0.00045"))
 
 
 def _stage_hf_repo(repo_dir_name: str) -> bool:
-    """Sequentially copy a cached HF repo from gcsfuse to local /tmp RAM disk for fast mmap."""
+    """Symlink cached HF repo refs/snapshots from gcsfuse to /tmp/hf (0.01s, 0 GB /tmp RAM)."""
     gcs_model = GCS_ROOT / "cache" / "hf" / "hub" / repo_dir_name
     local_model = LOCAL_HF / "hub" / repo_dir_name
     if not gcs_model.exists():
@@ -51,9 +51,10 @@ def _stage_hf_repo(repo_dir_name: str) -> bool:
     local_model.mkdir(parents=True, exist_ok=True)
     for sub in ("refs", "snapshots"):
         src = gcs_model / sub
-        if src.exists():
-            shutil.copytree(src, local_model / sub, dirs_exist_ok=True)
-    print(f"[TRELLIS.2] Staged {repo_dir_name} to /tmp in {time.monotonic() - t0:.1f}s")
+        dst = local_model / sub
+        if src.exists() and not dst.exists():
+            os.symlink(src, dst)
+    print(f"[TRELLIS.2] Linked {repo_dir_name} from GCSFuse in {time.monotonic() - t0:.2f}s")
     return True
 
 
@@ -77,22 +78,31 @@ def _stage_caches() -> None:
 
 
 def _patch_pipeline_json_for_ungated_birefnet() -> str:
-    """Use cached microsoft/TRELLIS.2-4B snapshot with ungated ZhengPeng7/BiRefNet rembg."""
+    """Use cached microsoft/TRELLIS.2-4B snapshot with ungated ZhengPeng7/BiRefNet rembg (via local symlink dir)."""
     local_repo = LOCAL_HF / "hub" / "models--microsoft--TRELLIS.2-4B" / "snapshots"
     if not local_repo.exists():
         return "microsoft/TRELLIS.2-4B"
     snaps = sorted([p for p in local_repo.iterdir() if p.is_dir()])
     if not snaps:
         return "microsoft/TRELLIS.2-4B"
-    snap = snaps[-1]
+    snap = snaps[-1].resolve()
     cfg_path = snap / "pipeline.json"
     if cfg_path.exists():
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         rembg_args = cfg.get("args", {}).get("rembg_model", {}).get("args", {})
         if rembg_args.get("model_name") == "briaai/RMBG-2.0":
+            local_snap = Path("/tmp/trellis2_patched_snap")
+            if local_snap.exists():
+                shutil.rmtree(local_snap)
+            local_snap.mkdir(parents=True, exist_ok=True)
+            for child in snap.iterdir():
+                if child.name == "pipeline.json":
+                    continue
+                os.symlink(child, local_snap / child.name)
             rembg_args["model_name"] = "ZhengPeng7/BiRefNet"
-            cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-            print("[TRELLIS.2] Switched rembg_model to ungated ZhengPeng7/BiRefNet")
+            (local_snap / "pipeline.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            print("[TRELLIS.2] Switched rembg_model to ungated ZhengPeng7/BiRefNet (local patched snap)")
+            return str(local_snap)
     return str(snap)
 
 

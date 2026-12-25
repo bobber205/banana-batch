@@ -27,7 +27,7 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 REPO_ROOT = Path("/app/Hunyuan3D-2.1")
 os.chdir(REPO_ROOT)
-for p in (str(REPO_ROOT / "hy3dshape"), str(REPO_ROOT / "hy3dpaint")):
+for p in (str(REPO_ROOT), str(REPO_ROOT / "hy3dshape"), str(REPO_ROOT / "hy3dpaint")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -48,11 +48,13 @@ def _stage_hf_repo(repo_dir_name: str) -> bool:
         return True
     t0 = time.monotonic()
     local_model.mkdir(parents=True, exist_ok=True)
+    # Symlink refs & snapshots straight to GCSFuse: 0.01s startup & 0 GB /tmp RAM!
     for sub in ("refs", "snapshots"):
         src = gcs_model / sub
-        if src.exists():
-            shutil.copytree(src, local_model / sub, dirs_exist_ok=True)
-    print(f"[HY3D-2.1] Staged {repo_dir_name} to /tmp in {time.monotonic() - t0:.1f}s")
+        dst = local_model / sub
+        if src.exists() and not dst.exists():
+            os.symlink(src, dst)
+    print(f"[HY3D-2.1] Linked {repo_dir_name} from GCSFuse in {time.monotonic() - t0:.2f}s")
     return True
 
 

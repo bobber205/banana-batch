@@ -1,0 +1,13 @@
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "-t"
+      - "us-central1-docker.pkg.dev/$PROJECT_ID/shougsledding/hunyuan3d-21-blackwell:latest"
+      - "."
+images:
+  - "us-central1-docker.pkg.dev/$PROJECT_ID/shougsledding/hunyuan3d-21-blackwell:latest"
+options:
+  machineType: "E2_HIGHCPU_8"
+  diskSizeGb: 100
+timeout: "2400s"

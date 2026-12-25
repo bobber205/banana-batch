@@ -2,7 +2,12 @@
 """Ephemeral Cloud Run GPU job runner for Tencent Hunyuan3D-2.1 (Shape + Delighted PBR Paint -> .glb).
 
 Runs on NVIDIA RTX PRO 6000 (Blackwell 48GB/96GB).
-Supports single-model env vars OR multi-model BATCH_JSON_REL (loads pipelines once!).
+Supports single-model env vars OR multi-model BATCH_JSON_REL (runs all shapes, then all paints!).
+
+Two-phase local staging avoids GCSFuse random-seek mmap slowdowns (10x faster!) while keeping
+peak /tmp RAM usage <= 11.5 GB inside a 40 GiB Cloud Run container:
+  Phase A: Parallel-copy Shape weights (8.0 GB) -> generate all shape GLBs -> free GPU & /tmp
+  Phase B: Parallel-copy Paint + DINOv2 safetensors (11.4 GB) -> paint & export all PBR GLBs
 
 Env vars:
   BATCH_JSON_REL   relative path under /mnt/gcs to JSON list of model specs
@@ -15,12 +20,14 @@ Env vars:
   SEED             RNG seed (default 42)
 """
 
+import gc
 import json
 import os
 import shutil
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # NOTE: Cloud Run fractional 0.5x RTX PRO 6000 uses NVIDIA MIG (2g.48gb), which
@@ -39,55 +46,67 @@ os.environ["HF_HOME"] = str(LOCAL_HF)
 
 # Approx active cost/sec for 0.5x RTX PRO 6000 (48GB, 10 vCPU, 40 GiB RAM) non-zonal
 EST_COST_PER_SEC = float(os.environ.get("EST_COST_PER_SEC", "0.00045"))
+COPY_BUF_BYTES = 16 * 1024 * 1024  # 16 MB sequential chunks for peak GCSFuse throughput
 
 
-def _stage_hf_repo(repo_dir_name: str) -> bool:
-    gcs_model = GCS_ROOT / "cache" / "hf" / "hub" / repo_dir_name
-    local_model = LOCAL_HF / "hub" / repo_dir_name
-    if not gcs_model.exists():
-        return False
-    if (local_model / "snapshots").exists():
-        return True
+def _fast_copy_file(pair: tuple[Path, Path]) -> int:
+    src, dst = pair
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    total = 0
+    with src.open("rb") as fin, dst.open("wb") as fout:
+        while True:
+            buf = fin.read(COPY_BUF_BYTES)
+            if not buf:
+                break
+            fout.write(buf)
+            total += len(buf)
+    return total
+
+
+def _parallel_stage_tree(
+    src_root: Path,
+    dst_root: Path,
+    include_prefixes: tuple[str, ...] | None = None,
+    skip_names: tuple[str, ...] = (),
+    label: str = "weights",
+) -> float:
+    """Copy selected files from GCSFuse to local /tmp in parallel with 16 MB sequential reads."""
     t0 = time.monotonic()
-    local_model.mkdir(parents=True, exist_ok=True)
-    # Symlink refs & snapshots straight to GCSFuse: 0.01s startup & 0 GB /tmp RAM!
-    for sub in ("refs", "snapshots"):
-        src = gcs_model / sub
-        dst = local_model / sub
-        if src.exists() and not dst.exists():
-            os.symlink(src, dst)
-    print(f"[HY3D-2.1] Linked {repo_dir_name} from GCSFuse in {time.monotonic() - t0:.2f}s")
-    return True
+    jobs: list[tuple[Path, Path]] = []
+    for path in src_root.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(src_root).as_posix()
+        if path.name in skip_names:
+            continue
+        if include_prefixes is not None and not any(
+            rel == pref or rel.startswith(pref + "/") for pref in include_prefixes
+        ):
+            continue
+        dst = dst_root / rel
+        if not dst.exists():
+            jobs.append((path, dst))
+
+    total_bytes = 0
+    if jobs:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for n in pool.map(_fast_copy_file, jobs):
+                total_bytes += n
+    dt = time.monotonic() - t0
+    gb = total_bytes / (1024**3)
+    rate = (total_bytes / (1024**2)) / max(0.01, dt)
+    print(f"[HY3D-2.1] Staged {label}: {len(jobs)} files ({gb:.2f} GB) in {dt:.1f}s ({rate:.0f} MB/s)", flush=True)
+    return dt
 
 
-def _stage_caches() -> None:
-    LOCAL_HF.mkdir(parents=True, exist_ok=True)
-    staged_all = True
-    for repo in (
-        "models--tencent--Hunyuan3D-2.1",
-        "models--facebook--dinov2-giant",
-    ):
-        ok = _stage_hf_repo(repo)
-        if not ok:
-            print(f"[HY3D-2.1] Note: {repo} not found in GCS cache (will fetch online)")
-            staged_all = False
-    if staged_all and os.environ.get("FORCE_OFFLINE", "0") == "1":
-        os.environ["HF_HUB_OFFLINE"] = "1"
-        print("[HY3D-2.1] All model repos staged locally -> HF_HUB_OFFLINE=1")
-    elif staged_all:
-        print("[HY3D-2.1] All primary repos staged locally (keeping online fallback for small helper configs)")
-
-    # Hunyuan3D-2.1's smart_load_model checks ~/.cache/hy3dgen/tencent/Hunyuan3D-2.1 directly!
-    snaps_dir = LOCAL_HF / "hub" / "models--tencent--Hunyuan3D-2.1" / "snapshots"
-    if snaps_dir.exists():
-        snaps = sorted([p for p in snaps_dir.iterdir() if p.is_dir()])
-        if snaps:
-            hy_cache_parent = Path.home() / ".cache" / "hy3dgen" / "tencent"
-            hy_cache_parent.mkdir(parents=True, exist_ok=True)
-            hy_link = hy_cache_parent / "Hunyuan3D-2.1"
-            if not hy_link.exists():
-                os.symlink(snaps[-1].resolve(), hy_link)
-                print(f"[HY3D-2.1] Linked {hy_link} -> GCSFuse snapshot (0s load!)")
+def _find_gcs_snapshot(repo_dir_name: str) -> Path:
+    snaps_dir = GCS_ROOT / "cache" / "hf" / "hub" / repo_dir_name / "snapshots"
+    if not snaps_dir.exists():
+        raise FileNotFoundError(f"Cached snapshot not found at {snaps_dir}")
+    snaps = sorted([p for p in snaps_dir.iterdir() if p.is_dir()])
+    if not snaps:
+        raise FileNotFoundError(f"No snapshot folders inside {snaps_dir}")
+    return snaps[-1]
 
 
 def _collect_specs() -> list[dict]:
@@ -142,17 +161,15 @@ def main() -> int:
     try:
         specs = _collect_specs()
     except Exception as exc:
-        print(f"ERROR: {exc}", file=sys.stderr)
+        print(f"ERROR: {exc}", file=sys.stderr, flush=True)
         return 2
 
     for spec in specs:
         p = GCS_ROOT / spec["input"]
         if not p.exists():
-            print(f"ERROR: Input image not found at {p} (model: {spec['name']})", file=sys.stderr)
+            print(f"ERROR: Input image not found at {p} (model: {spec['name']})", file=sys.stderr, flush=True)
             return 2
         (GCS_ROOT / spec["output"]).parent.mkdir(parents=True, exist_ok=True)
-
-    _stage_caches()
 
     from torchvision_fix import apply_fix
     apply_fix()
@@ -170,41 +187,55 @@ def main() -> int:
         if torch.cuda.is_available()
         else 0.0
     )
-    print(f"[HY3D-2.1] Device: {gpu_name} ({vram_gb:.1f} GB VRAM) | Queued models: {len(specs)}")
+    print(f"[HY3D-2.1] Device: {gpu_name} ({vram_gb:.1f} GB VRAM) | Queued models: {len(specs)}", flush=True)
 
-    t_load0 = time.monotonic()
-    shape_pipeline = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2.1")
-    first = specs[0]
-    conf = Hunyuan3DPaintConfig(first["max_num_view"], first["paint_res"])
-    conf.realesrgan_ckpt_path = "hy3dpaint/ckpt/RealESRGAN_x4plus.pth"
-    conf.multiview_cfg_path = "hy3dpaint/cfgs/hunyuan-paint-pbr.yaml"
-    conf.custom_pipeline = "hy3dpaint/hunyuanpaintpbr"
-    conf.texture_size = first["tex_size"]
-    paint_pipeline = Hunyuan3DPaintPipeline(conf)
-    rembg_tool = None
-    print(f"[HY3D-2.1] Shape + PBR Paint pipelines loaded in {time.monotonic() - t_load0:.1f}s")
+    gcs_hy_snap = _find_gcs_snapshot("models--tencent--Hunyuan3D-2.1")
+    gcs_dino_snap = _find_gcs_snapshot("models--facebook--dinov2-giant")
+    hy_cache_dir = Path.home() / ".cache" / "hy3dgen" / "tencent" / "Hunyuan3D-2.1"
+    if hy_cache_dir.is_symlink() or hy_cache_dir.exists():
+        if hy_cache_dir.is_symlink():
+            hy_cache_dir.unlink()
+        else:
+            shutil.rmtree(hy_cache_dir)
+    hy_cache_dir.mkdir(parents=True, exist_ok=True)
 
-    for idx, spec in enumerate(specs, start=1):
-        in_path = GCS_ROOT / spec["input"]
-        out_path = GCS_ROOT / spec["output"]
-        print(
-            f"[HY3D-2.1] [{idx}/{len(specs)}] {spec['name']} | "
-            f"views={spec['max_num_view']} res={spec['paint_res']} tex={spec['tex_size']} "
-            f"steps={spec['steps']} seed={spec['seed']}"
+    work_root = Path(tempfile.mkdtemp(prefix="hy3d_work_"))
+    prepared: list[dict] = []
+
+    try:
+        # =========================================================================
+        # PHASE A: Stage ONLY Shape weights (8.0 GB) -> generate all shape meshes
+        # =========================================================================
+        _parallel_stage_tree(
+            gcs_hy_snap,
+            hy_cache_dir,
+            include_prefixes=("hunyuan3d-dit-v2-1", "hunyuan3d-vae-v2-1"),
+            label="Hunyuan3D-2.1 Shape (DiT + VAE)",
         )
 
-        with tempfile.TemporaryDirectory(prefix=f"hy3d_{idx}_") as tmpdir:
-            tmp_dir = Path(tmpdir)
+        t_sload = time.monotonic()
+        shape_pipeline = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained("tencent/Hunyuan3D-2.1")
+        print(f"[HY3D-2.1] Shape pipeline loaded in {time.monotonic() - t_sload:.1f}s", flush=True)
+
+        rembg_tool = None
+        for idx, spec in enumerate(specs, start=1):
+            item_dir = work_root / f"item_{idx}"
+            item_dir.mkdir(parents=True, exist_ok=True)
+            in_path = GCS_ROOT / spec["input"]
             img = Image.open(in_path)
             has_alpha = img.mode == "RGBA" and not np.all(np.array(img)[:, :, 3] == 255)
             if not has_alpha:
                 if rembg_tool is None:
                     rembg_tool = BackgroundRemover()
                 img = rembg_tool(img.convert("RGB"))
-            clean_in = tmp_dir / "input.png"
+            clean_in = item_dir / "input.png"
             img.save(clean_in)
 
-            # Stage 1: Shape generation
+            print(
+                f"[HY3D-2.1] [Phase A {idx}/{len(specs)}] Shape: {spec['name']} | "
+                f"steps={spec['steps']} seed={spec['seed']}",
+                flush=True,
+            )
             t_s0 = time.monotonic()
             gen = torch.Generator(device="cuda").manual_seed(spec["seed"])
             mesh = shape_pipeline(
@@ -212,33 +243,90 @@ def main() -> int:
                 num_inference_steps=spec["steps"],
                 generator=gen,
             )[0]
-            shape_glb = tmp_dir / "shape.glb"
+            shape_glb = item_dir / "shape.glb"
             mesh.export(str(shape_glb))
-            print(f"[HY3D-2.1]   Shape finished in {time.monotonic() - t_s0:.1f}s")
+            print(f"[HY3D-2.1]   Shape finished in {time.monotonic() - t_s0:.1f}s", flush=True)
+            prepared.append({"spec": spec, "item_dir": item_dir, "clean_in": clean_in, "shape_glb": shape_glb})
 
-            # Stage 2: Delighted PBR Paint -> GLB via bpy
+        # Free Shape pipeline & its 8.0 GB /tmp weights before staging Paint weights!
+        del shape_pipeline, rembg_tool
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        shutil.rmtree(hy_cache_dir, ignore_errors=True)
+        print("[HY3D-2.1] Freed Shape pipeline & 8.0 GB /tmp weights", flush=True)
+
+        # =========================================================================
+        # PHASE B: Stage ONLY Paint (6.9 GB) + DINOv2 safetensors (4.5 GB) -> Paint!
+        # =========================================================================
+        local_hy_repo = LOCAL_HF / "hub" / "models--tencent--Hunyuan3D-2.1"
+        local_hy_snap = local_hy_repo / "snapshots" / gcs_hy_snap.name
+        (local_hy_repo / "refs").mkdir(parents=True, exist_ok=True)
+        (local_hy_repo / "refs" / "main").write_text(gcs_hy_snap.name, encoding="utf-8")
+        _parallel_stage_tree(
+            gcs_hy_snap,
+            local_hy_snap,
+            include_prefixes=("hunyuan3d-paintpbr-v2-1",),
+            label="Hunyuan3D-2.1 Paint PBR",
+        )
+
+        local_dino_repo = LOCAL_HF / "hub" / "models--facebook--dinov2-giant"
+        local_dino_snap = local_dino_repo / "snapshots" / gcs_dino_snap.name
+        (local_dino_repo / "refs").mkdir(parents=True, exist_ok=True)
+        (local_dino_repo / "refs" / "main").write_text(gcs_dino_snap.name, encoding="utf-8")
+        _parallel_stage_tree(
+            gcs_dino_snap,
+            local_dino_snap,
+            skip_names=("pytorch_model.bin",),  # Duplicate of model.safetensors (saves 4.54 GB!)
+            label="DINOv2-giant (safetensors only)",
+        )
+
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        t_pload = time.monotonic()
+        first = specs[0]
+        conf = Hunyuan3DPaintConfig(first["max_num_view"], first["paint_res"])
+        conf.realesrgan_ckpt_path = "hy3dpaint/ckpt/RealESRGAN_x4plus.pth"
+        conf.multiview_cfg_path = "hy3dpaint/cfgs/hunyuan-paint-pbr.yaml"
+        conf.custom_pipeline = "hy3dpaint/hunyuanpaintpbr"
+        conf.dino_ckpt_path = str(local_dino_snap)
+        conf.texture_size = first["tex_size"]
+        paint_pipeline = Hunyuan3DPaintPipeline(conf)
+        print(f"[HY3D-2.1] PBR Paint pipeline loaded in {time.monotonic() - t_pload:.1f}s", flush=True)
+
+        for idx, item in enumerate(prepared, start=1):
+            spec = item["spec"]
+            out_path = GCS_ROOT / spec["output"]
+            print(
+                f"[HY3D-2.1] [Phase B {idx}/{len(prepared)}] PBR Paint: {spec['name']} | "
+                f"views={spec['max_num_view']} res={spec['paint_res']} tex={spec['tex_size']}",
+                flush=True,
+            )
             t_p0 = time.monotonic()
-            textured_obj = tmp_dir / "textured.obj"
+            textured_obj = item["item_dir"] / "textured.obj"
             paint_pipeline(
-                mesh_path=str(shape_glb),
-                image_path=str(clean_in),
+                mesh_path=str(item["shape_glb"]),
+                image_path=str(item["clean_in"]),
                 output_mesh_path=str(textured_obj),
                 save_glb=True,
             )
             textured_glb = textured_obj.with_suffix(".glb")
             if not textured_glb.exists():
-                candidates = list(tmp_dir.glob("*.glb"))
-                textured_glb = next((c for c in candidates if c.name != "shape.glb"), shape_glb)
+                candidates = list(item["item_dir"].glob("*.glb"))
+                textured_glb = next((c for c in candidates if c.name != "shape.glb"), item["shape_glb"])
             out_path.write_bytes(textured_glb.read_bytes())
             size_mb = out_path.stat().st_size / (1024 * 1024)
-            print(f"[HY3D-2.1]   PBR Paint + GLB export finished in {time.monotonic() - t_p0:.1f}s ({size_mb:.2f} MB)")
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            print(
+                f"[HY3D-2.1]   PBR Paint + GLB export finished in {time.monotonic() - t_p0:.1f}s ({size_mb:.2f} MB)",
+                flush=True,
+            )
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+    finally:
+        shutil.rmtree(work_root, ignore_errors=True)
 
     total_s = time.monotonic() - t0
     est_cost = total_s * EST_COST_PER_SEC
-    print(f"[HY3D-2.1] DONE {len(specs)} model(s) in {total_s:.1f}s | Est. GPU cost: ${est_cost:.4f}")
+    print(f"[HY3D-2.1] DONE {len(specs)} model(s) in {total_s:.1f}s | Est. GPU cost: ${est_cost:.4f}", flush=True)
     return 0
 
 

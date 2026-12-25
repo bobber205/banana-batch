@@ -1,25 +1,24 @@
 {
+  "engine": "trellis2",
   "project": "gen-lang-client-0710840293",
   "region": "us-central1",
-  "job": "trellis-l4-job",
+  "job": "trellis2-pro6000-job",
   "bucket": "shougsledding-3d-gen-lang-client-0710840293",
   "outDir": "models",
-  "simplify": 0.95,
-  "textureSize": 1024,
+  "pipelineType": "1024_cascade",
+  "decimation": 100000,
+  "textureSize": 2048,
+  "steps": 12,
   "seed": 42,
+  "jpegTextures": true,
   "models": [
     {
-      "name": "hero-single-view",
-      "images": ["export/hero-front34.png"]
+      "name": "hero-character",
+      "image": "export/hero-front34.png"
     },
     {
-      "name": "hero-multi-view",
-      "images": [
-        "export/hero-front34.png",
-        "export/hero-back.png",
-        "export/hero-side.png"
-      ],
-      "multiimageAlgo": "stochastic"
+      "name": "hero-sidekick",
+      "image": "export/sidekick-front34.png"
     }
   ]
 }

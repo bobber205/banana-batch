@@ -232,6 +232,7 @@ class BananaBatchTests(unittest.TestCase):
             img2.write_bytes(b"png2")
             mpath = tdir / "meshes.json"
             mpath.write_text(json.dumps({
+                "engine": "trellis1",
                 "project": "demo-proj",
                 "bucket": "demo-bucket",
                 "outDir": "out",
@@ -256,6 +257,88 @@ class BananaBatchTests(unittest.TestCase):
             self.assertEqual(calls[2][:4], ["gcloud", "run", "jobs", "execute"])
             self.assertTrue(any("INPUT_RELS=in/anna-mv_0.png,in/anna-mv_1.png" in arg for arg in calls[2]))
             self.assertTrue((tdir / "out" / "anna-mv.glb").is_file())
+
+    def test_mesh_trellis2_blackwell_batch_and_jpeg_repack(self) -> None:
+        import io
+        import struct
+        from unittest.mock import patch
+        from PIL import Image
+
+        # Build a tiny valid GLB containing an embedded textured RGB PNG (realistic high-entropy pixels)
+        import random
+        rng = random.Random(42)
+        png_buf = io.BytesIO()
+        im = Image.frombytes("RGB", (128, 128), bytes(rng.getrandbits(8) for _ in range(128 * 128 * 3)))
+        im.save(png_buf, format="PNG")
+        png_bytes = png_buf.getvalue()
+        bin_chunk = bytearray(png_bytes)
+        while len(bin_chunk) % 4 != 0:
+            bin_chunk.append(0)
+        gltf_obj = {
+            "asset": {"version": "2.0"},
+            "buffers": [{"byteLength": len(bin_chunk)}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(png_bytes)}],
+            "images": [{"bufferView": 0, "mimeType": "image/png"}],
+        }
+        jbytes = json.dumps(gltf_obj, separators=(",", ":")).encode("utf-8")
+        while len(jbytes) % 4 != 0:
+            jbytes += b" "
+        total_len = 12 + 8 + len(jbytes) + 8 + len(bin_chunk)
+        sample_glb = (
+            struct.pack("<4sII", b"glTF", 2, total_len)
+            + struct.pack("<I4s", len(jbytes), b"JSON")
+            + jbytes
+            + struct.pack("<I4s", len(bin_chunk), b"BIN\x00")
+            + bytes(bin_chunk)
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / "a.png").write_bytes(b"pngA")
+            (tdir / "b.png").write_bytes(b"pngB")
+            mpath = tdir / "meshes.json"
+            mpath.write_text(json.dumps({
+                "project": "demo-proj",
+                "bucket": "demo-bucket",
+                "outDir": "out",
+                "models": [
+                    {"name": "annabelle", "image": "a.png"},
+                    {"name": "charles", "image": "b.png"},
+                ],
+            }))
+
+            calls = []
+            batch_json_uploaded = []
+
+            def fake_run(cmd, check=False):
+                calls.append(cmd)
+                if cmd[:3] == ["gcloud", "storage", "cp"] and cmd[3].endswith(".banana-mesh-batch.json"):
+                    batch_json_uploaded.append(json.loads(Path(cmd[3]).read_text()))
+                if cmd[:3] == ["gcloud", "storage", "cp"] and cmd[3].startswith("gs://"):
+                    Path(cmd[4]).write_bytes(sample_glb)
+
+            with patch.object(bb.subprocess, "run", side_effect=fake_run):
+                bb.main(["mesh", str(mpath)])
+
+            # Default engine is trellis2 -> uses gcloud beta + trellis2-pro6000-job + clears PYTORCH_CUDA_ALLOC_CONF
+            exec_cmd = next(c for c in calls if "execute" in c)
+            self.assertEqual(exec_cmd[:5], ["gcloud", "beta", "run", "jobs", "execute"])
+            self.assertEqual(exec_cmd[5], "trellis2-pro6000-job")
+            self.assertTrue(any("PYTORCH_CUDA_ALLOC_CONF=,BATCH_JSON_REL=" in a for a in exec_cmd))
+
+            # Batch JSON contains both kids with 1024_cascade + 100k tris + 2048 PBR
+            self.assertEqual(len(batch_json_uploaded), 1)
+            self.assertEqual(len(batch_json_uploaded[0]), 2)
+            self.assertEqual(batch_json_uploaded[0][0]["pipeline_type"], "1024_cascade")
+            self.assertEqual(batch_json_uploaded[0][0]["decimation"], 100000)
+            self.assertEqual(batch_json_uploaded[0][0]["tex_size"], 2048)
+
+            # Exported GLB automatically repacked PNG -> core glTF JPEG
+            out_glb = (tdir / "out" / "annabelle.glb").read_bytes()
+            jlen = struct.unpack_from("<I", out_glb, 12)[0]
+            repacked = json.loads(out_glb[20 : 20 + jlen].decode("utf-8"))
+            self.assertEqual(repacked["images"][0]["mimeType"], "image/jpeg")
+            self.assertLess(len(out_glb), len(sample_glb))
 
 
 if __name__ == "__main__":

@@ -22,6 +22,7 @@ import mimetypes
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -36,13 +37,43 @@ DEFAULT_MODEL = "gemini-nano-banana-3"
 DEFAULT_MUSIC_MODEL = "lyria-3-clip-preview"
 DEFAULT_TTS_MODEL = "gemini-2.5-flash-preview-tts"
 DEFAULT_GCP_REGION = "us-central1"
-DEFAULT_GCP_JOB = "trellis-l4-job"
+DEFAULT_MESH_ENGINE = "trellis2"
+DEFAULT_GCP_JOB = "trellis2-pro6000-job"
 
-# Estimated GCP Cloud Run L4 (non-zonal, 4 vCPU, 16 GiB RAM) billing rate (USD/sec)
-# GPU $0.0001867/s + 4 vCPU ~$0.000072/s + 16 GiB ~$0.000032/s ≈ $0.00029/s
+# Estimated GCP Cloud Run GPU billing rates (USD/sec, non-zonal, $0/hr idle)
+# L4: 1x L4 + 4 vCPU + 16 GiB RAM ≈ $0.00029/s
+# Blackwell: 0.5x RTX PRO 6000 (48 GB VRAM MIG) + 10 vCPU + 40 GiB RAM ≈ $0.00045/s
 GCP_L4_COST_PER_SEC = 0.00029
+GCP_PRO6000_COST_PER_SEC = 0.00045
 MESH_EST_SECS_SINGLE_WARM = 110.0
 MESH_EST_SECS_MULTI_WARM = 135.0
+
+MESH_ENGINES: dict[str, dict] = {
+    "trellis2": {
+        "label": "TRELLIS.2-4B Blackwell (0.5x RTX PRO 6000 · 48 GB VRAM)",
+        "default_job": "trellis2-pro6000-job",
+        "gcloud_prefix": ["gcloud", "beta"],
+        "rate_per_sec": GCP_PRO6000_COST_PER_SEC,
+        "startup_sec": 340.0,  # parallel /tmp staging (16.6 GB) + pipeline load
+        "per_model_sec": {"512": 45.0, "1024_cascade": 85.0, "1536_cascade": 165.0},
+    },
+    "hunyuan3d": {
+        "label": "Hunyuan3D-2.1 Blackwell (0.5x RTX PRO 6000 · 48 GB VRAM)",
+        "default_job": "hunyuan3d-pro6000-job",
+        "gcloud_prefix": ["gcloud", "beta"],
+        "rate_per_sec": GCP_PRO6000_COST_PER_SEC,
+        "startup_sec": 340.0,  # two-phase parallel /tmp staging + pipeline loads
+        "per_model_sec": {"default": 95.0},
+    },
+    "trellis1": {
+        "label": "Legacy TRELLIS-1 L4 (1x NVIDIA L4 · 24 GB VRAM)",
+        "default_job": "trellis-l4-job",
+        "gcloud_prefix": ["gcloud"],
+        "rate_per_sec": GCP_L4_COST_PER_SEC,
+        "startup_sec": 0.0,
+        "per_model_sec": {"single": MESH_EST_SECS_SINGLE_WARM, "multi": MESH_EST_SECS_MULTI_WARM},
+    },
+}
 
 # Flat per-track pricing (USD) for Lyria 3 music generation (no Batch API)
 MUSIC_PRICING = {
@@ -1022,18 +1053,54 @@ def resolve_mesh_images(entry: dict, manifest_dir: Path) -> list[Path]:
     return [(manifest_dir / p).resolve() for p in raw_imgs]
 
 
-def estimate_mesh_manifest(manifest: dict, models: list[dict]) -> dict:
+def resolve_mesh_engine(manifest: dict, cli_engine: str | None = None, cli_job: str | None = None) -> str:
+    raw = (cli_engine or manifest.get("engine") or "").strip().lower()
+    if raw:
+        if raw not in MESH_ENGINES:
+            raise ValueError(f"Unsupported mesh engine '{raw}'. Choose from: {', '.join(MESH_ENGINES)}")
+        return raw
+    job = (cli_job or manifest.get("job") or "").strip().lower()
+    if "trellis-l4" in job:
+        return "trellis1"
+    if "hunyuan" in job:
+        return "hunyuan3d"
+    return DEFAULT_MESH_ENGINE
+
+
+def estimate_mesh_manifest(manifest: dict, models: list[dict], engine: str | None = None) -> dict:
+    eng_name = resolve_mesh_engine(manifest, cli_engine=engine)
+    eng = MESH_ENGINES[eng_name]
+    rate = eng["rate_per_sec"]
     rows = []
+
+    if eng_name == "trellis1":
+        total = 0.0
+        for entry in models:
+            imgs = _as_str_list(entry.get("images")) or _as_str_list(entry.get("image"))
+            n_views = max(1, len(imgs))
+            est_sec = MESH_EST_SECS_MULTI_WARM if n_views > 1 else MESH_EST_SECS_SINGLE_WARM
+            cost = est_sec * rate
+            total += cost
+            mode = f"multi-view ({n_views})" if n_views > 1 else "single-view"
+            rows.append((entry["name"], mode, est_sec, cost))
+        return {"engine": eng_name, "label": eng["label"], "total": total, "rows": rows, "ratePerSec": rate}
+
+    # Blackwell engines amortize one startup/staging window across the whole batch
+    startup_share = eng["startup_sec"] / max(1, len(models))
     total = 0.0
     for entry in models:
-        imgs = _as_str_list(entry.get("images")) or _as_str_list(entry.get("image"))
-        n_views = max(1, len(imgs))
-        est_sec = MESH_EST_SECS_MULTI_WARM if n_views > 1 else MESH_EST_SECS_SINGLE_WARM
-        cost = est_sec * GCP_L4_COST_PER_SEC
+        if eng_name == "trellis2":
+            ptype = str(entry.get("pipelineType", manifest.get("pipelineType", "1024_cascade")))
+            infer_sec = eng["per_model_sec"].get(ptype, 85.0)
+            mode = ptype
+        else:
+            infer_sec = eng["per_model_sec"]["default"]
+            mode = "shape+pbr"
+        est_sec = startup_share + infer_sec
+        cost = est_sec * rate
         total += cost
-        mode = f"multi-view ({n_views})" if n_views > 1 else "single-view"
         rows.append((entry["name"], mode, est_sec, cost))
-    return {"total": total, "rows": rows, "ratePerSec": GCP_L4_COST_PER_SEC}
+    return {"engine": eng_name, "label": eng["label"], "total": total, "rows": rows, "ratePerSec": rate}
 
 
 def build_gcp_mesh_env(
@@ -1041,10 +1108,47 @@ def build_gcp_mesh_env(
     manifest: dict,
     uploaded_rels: list[str],
     out_rel: str,
+    engine: str | None = None,
 ) -> str:
+    eng_name = resolve_mesh_engine(manifest, cli_engine=engine)
+    seed = entry.get("seed", manifest.get("seed", 42))
+    steps = entry.get("steps", manifest.get("steps", 50 if eng_name == "hunyuan3d" else 12))
+
+    if eng_name == "trellis2":
+        ptype = entry.get("pipelineType", manifest.get("pipelineType", "1024_cascade"))
+        decimation = entry.get("decimation", manifest.get("decimation", 100000))
+        tex_size = entry.get("textureSize", manifest.get("textureSize", 2048))
+        pairs = [
+            "PYTORCH_CUDA_ALLOC_CONF=",
+            f"INPUT_REL={uploaded_rels[0]}",
+            f"OUTPUT_REL={out_rel}",
+            f"PIPELINE_TYPE={ptype}",
+            f"DECIMATION={decimation}",
+            f"TEX_SIZE={tex_size}",
+            f"STEPS={steps}",
+            f"SEED={seed}",
+        ]
+        return ",".join(pairs)
+
+    if eng_name == "hunyuan3d":
+        views = entry.get("maxNumView", manifest.get("maxNumView", 6))
+        paint_res = entry.get("paintRes", manifest.get("paintRes", 512))
+        tex_size = entry.get("textureSize", manifest.get("textureSize", 2048))
+        pairs = [
+            "PYTORCH_CUDA_ALLOC_CONF=",
+            f"INPUT_REL={uploaded_rels[0]}",
+            f"OUTPUT_REL={out_rel}",
+            f"MAX_NUM_VIEW={views}",
+            f"PAINT_RES={paint_res}",
+            f"TEX_SIZE={tex_size}",
+            f"STEPS={steps}",
+            f"SEED={seed}",
+        ]
+        return ",".join(pairs)
+
+    # Legacy TRELLIS-1 on NVIDIA L4
     simplify = entry.get("simplify", manifest.get("simplify", 0.95))
     tex_size = entry.get("textureSize", manifest.get("textureSize", 1024))
-    seed = entry.get("seed", manifest.get("seed", 42))
     pairs = [
         f"OUTPUT_REL={out_rel}",
         f"SIMPLIFY={simplify}",
@@ -1062,8 +1166,82 @@ def build_gcp_mesh_env(
     return "^@^" + "@".join(pairs)
 
 
-def render_blender_preview(glb_path: Path, preview_dir: Path) -> list[Path]:
-    blender = shutil.which("blender")
+def repack_glb_jpeg(src_path: Path, dst_path: Path | None = None, quality: int = 92) -> tuple[int, int]:
+    """Re-encode embedded PNG textures inside a GLB to core glTF 2.0 JPEG (4:4:4) for ~55% smaller web files."""
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError("Pillow is required for GLB JPEG texture repacking.") from exc
+
+    dst = dst_path or src_path
+    data = src_path.read_bytes()
+    before = len(data)
+    if before < 28 or data[:4] != b"glTF":
+        return before, before
+
+    jlen, _jtype = struct.unpack_from("<II", data, 12)
+    gltf = json.loads(data[20 : 20 + jlen].decode("utf-8"))
+    bin_off = 20 + jlen
+    if bin_off + 8 > before:
+        return before, before
+    blen, _btype = struct.unpack_from("<II", data, bin_off)
+    bin_data = data[bin_off + 8 : bin_off + 8 + blen]
+
+    png_bv_indices = {
+        img["bufferView"]
+        for img in gltf.get("images", [])
+        if "bufferView" in img and img.get("mimeType") == "image/png"
+    }
+    if not png_bv_indices:
+        if dst != src_path:
+            dst.write_bytes(data)
+        return before, before
+
+    new_bin = bytearray()
+    for bv_idx, bv in enumerate(gltf.get("bufferViews", [])):
+        off = bv.get("byteOffset", 0)
+        sz = bv["byteLength"]
+        chunk = bin_data[off : off + sz]
+        if bv_idx in png_bv_indices:
+            im = Image.open(io.BytesIO(chunk)).convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=quality, subsampling=0, optimize=True)
+            chunk = buf.getvalue()
+        while len(new_bin) % 4 != 0:
+            new_bin.append(0)
+        bv["byteOffset"] = len(new_bin)
+        bv["byteLength"] = len(chunk)
+        new_bin.extend(chunk)
+
+    while len(new_bin) % 4 != 0:
+        new_bin.append(0)
+
+    for img in gltf.get("images", []):
+        if img.get("bufferView") in png_bv_indices:
+            img["mimeType"] = "image/jpeg"
+
+    gltf["buffers"][0]["byteLength"] = len(new_bin)
+    jbytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    while len(jbytes) % 4 != 0:
+        jbytes += b" "
+
+    total_len = 12 + 8 + len(jbytes) + 8 + len(new_bin)
+    out = bytearray()
+    out.extend(struct.pack("<4sII", b"glTF", 2, total_len))
+    out.extend(struct.pack("<I4s", len(jbytes), b"JSON"))
+    out.extend(jbytes)
+    out.extend(struct.pack("<I4s", len(new_bin), b"BIN\x00"))
+    out.extend(new_bin)
+    if len(out) >= before:
+        if dst != src_path:
+            dst.write_bytes(data)
+        return before, before
+    dst.write_bytes(bytes(out))
+    return before, len(out)
+
+
+def render_blender_preview(glb_path: Path, preview_dir: Path, face_zoom: bool = True) -> list[Path]:
+    blender = shutil.which("blender") or ("/Applications/Blender.app/Contents/MacOS/Blender" if Path("/Applications/Blender.app/Contents/MacOS/Blender").is_file() else None)
     if not blender:
         print("WARN: 'blender' not found on PATH; skipping 4-angle preview.")
         return []
@@ -1074,43 +1252,74 @@ import bpy, math
 from mathutils import Vector
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath={str(glb_path)!r})
+meshes = [o for o in bpy.context.scene.objects if o.type == 'MESH']
+mins = Vector((1e9, 1e9, 1e9))
+maxs = Vector((-1e9, -1e9, -1e9))
+for obj in meshes:
+    for c in obj.bound_box:
+        w = obj.matrix_world @ Vector(c)
+        mins.x, mins.y, mins.z = min(mins.x, w.x), min(mins.y, w.y), min(mins.z, w.z)
+        maxs.x, maxs.y, maxs.z = max(maxs.x, w.x), max(maxs.y, w.y), max(maxs.z, w.z)
+center = (mins + maxs) * 0.5
+size = maxs - mins
+radius = max(size.x, size.y, size.z, 0.1) * 0.55
 scene = bpy.context.scene
-scene.render.engine = 'BLENDER_EEVEE'
-scene.render.resolution_x = 512
-scene.render.resolution_y = 512
-world = bpy.data.worlds.new('W')
+engines = bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items
+scene.render.engine = 'BLENDER_EEVEE_NEXT' if 'BLENDER_EEVEE_NEXT' in engines else 'CYCLES'
+if scene.render.engine == 'CYCLES':
+    scene.cycles.device = 'CPU'
+    scene.cycles.samples = 32
+    scene.cycles.use_denoising = True
+else:
+    scene.eevee.taa_render_samples = 32
+scene.render.resolution_x = 768
+scene.render.resolution_y = 768
+scene.view_settings.view_transform = 'Standard'
+world = bpy.data.worlds.new('StudioWorld')
 scene.world = world
 world.use_nodes = True
-world.node_tree.nodes['Background'].inputs[0].default_value = (0.35, 0.68, 0.97, 1.0)
-world.node_tree.nodes['Background'].inputs[1].default_value = 1.1
-sun_data = bpy.data.lights.new('Sun', type='SUN')
-sun_data.energy = 2.5
-sun = bpy.data.objects.new('Sun', sun_data)
-sun.rotation_euler = (math.radians(45), math.radians(15), math.radians(35))
-scene.collection.objects.link(sun)
+bg = world.node_tree.nodes.get('Background')
+if bg:
+    bg.inputs[0].default_value = (0.78, 0.88, 0.98, 1.0)
+    bg.inputs[1].default_value = 0.85
+for name, energy, rot in [('Key', 3.2, (45, 0, -35)), ('Fill', 1.4, (55, 0, 145)), ('Rim', 1.2, (30, 0, 180))]:
+    ld = bpy.data.lights.new(name, type='SUN')
+    ld.energy = energy
+    lo = bpy.data.objects.new(name, ld)
+    lo.rotation_euler = tuple(math.radians(a) for a in rot)
+    scene.collection.objects.link(lo)
 cam_data = bpy.data.cameras.new('Cam')
-cam_data.lens = 45
+cam_data.lens = 50
 cam = bpy.data.objects.new('Cam', cam_data)
 scene.collection.objects.link(cam)
 scene.camera = cam
-views = [
-    ('front34', (1.2, -1.5, 0.55)),
-    ('back',    (0.0,  1.8, 0.55)),
-    ('side',    (1.8,  0.0, 0.35)),
-    ('front',   (0.0, -1.8, 0.45)),
-]
-for name, pos in views:
-    cam.location = Vector(pos)
-    cam.rotation_euler = (Vector((0, 0, 0)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+dist = radius * 3.1
+for name, (az_d, el_d) in [('front', (0, 14)), ('front34', (-38, 18)), ('side', (-90, 14)), ('back', (180, 18))]:
+    az, el = math.radians(az_d), math.radians(el_d)
+    cam.location = center + Vector((math.sin(az)*math.cos(el)*dist, -math.cos(az)*math.cos(el)*dist, math.sin(el)*dist))
+    cam.rotation_euler = (center - cam.location).to_track_quat('-Z', 'Y').to_euler()
     scene.render.filepath = str({str(preview_dir)!r} + '/' + {stem!r} + '_' + name + '.png')
     bpy.ops.render.render(write_still=True)
 """
     subprocess.run([blender, "--background", "--python-expr", script], check=True)
-    return [preview_dir / f"{stem}_{v}.png" for v in ("front34", "back", "side", "front")]
+    rendered = [preview_dir / f"{stem}_{v}.png" for v in ("front", "front34", "side", "back")]
+    if face_zoom:
+        try:
+            from PIL import Image
+            front_p = preview_dir / f"{stem}_front.png"
+            if front_p.is_file():
+                im = Image.open(front_p)
+                w, h = im.size
+                zoom_p = preview_dir / f"{stem}_face_zoom.png"
+                im.crop((int(w * 0.26), int(h * 0.14), int(w * 0.74), int(h * 0.48))).save(zoom_p)
+                rendered.append(zoom_p)
+        except ImportError:
+            pass
+    return rendered
 
 
 def cmd_mesh(args: argparse.Namespace) -> None:
-    """Convert single or multi-view reference PNGs to 3D .glb meshes via a zero-idle GCP Cloud Run L4 TRELLIS job."""
+    """Convert reference PNGs to 3D .glb meshes via zero-idle GCP Cloud Run (TRELLIS.2 / Hunyuan3D / L4 TRELLIS-1)."""
     manifest_path = Path(args.manifest).resolve()
     manifest_dir = manifest_path.parent
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1121,13 +1330,17 @@ def cmd_mesh(args: argparse.Namespace) -> None:
     if not models:
         raise SystemExit("No matching models in manifest.")
 
-    est = estimate_mesh_manifest(manifest, models)
+    eng_name = resolve_mesh_engine(manifest, cli_engine=args.engine, cli_job=args.job)
+    eng = MESH_ENGINES[eng_name]
+
+    est = estimate_mesh_manifest(manifest, models, engine=eng_name)
     if args.estimate:
-        print(f"GCP Cloud Run L4 TRELLIS ({len(models)} models | scales to $0/hr when idle):")
+        print(f"GCP Cloud Run {est['label']} ({len(models)} model(s) | scales to $0/hr when idle):")
         for name, mode, sec, cost in est["rows"]:
             print(f"  {name:30s} {mode:16s} ~{sec:4.0f}s  ~${cost:.4f}")
-        print(f"Estimated total active GPU cost (warm cache): ~${est['total']:.4f}")
-        print("Note: First cold run warming CUDA JIT/DINOv2 takes ~2-3x longer (~$0.10).")
+        print(f"Estimated total active GPU cost: ~${est['total']:.4f}")
+        if eng_name == "trellis2":
+            print("Tip: Batch 2-5 models in one run to amortize the ~4.5 min weight staging across all models (~$0.08-$0.12/model).")
         return
 
     project = (
@@ -1138,14 +1351,19 @@ def cmd_mesh(args: argparse.Namespace) -> None:
     if not project:
         raise SystemExit("GCP project required: set 'project' in manifest, pass --project, or set BANANA_GCP_PROJECT in ~/.config/banana-batch/.env")
     region = args.region or manifest.get("region") or load_env_value("BANANA_GCP_REGION", args.env_file) or DEFAULT_GCP_REGION
-    job = args.job or manifest.get("job") or load_env_value("BANANA_GCP_JOB", args.env_file) or DEFAULT_GCP_JOB
+    job = (
+        args.job
+        or manifest.get("job")
+        or (load_env_value("BANANA_GCP_JOB", args.env_file) if not args.engine and not manifest.get("engine") else None)
+        or eng["default_job"]
+    )
     bucket = args.bucket or manifest.get("bucket") or load_env_value("BANANA_GCP_BUCKET", args.env_file) or f"shougsledding-3d-{project}"
 
     out_dir = (manifest_dir / manifest.get("outDir", "models")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     preview_dir = out_dir / "previews"
 
-    # Validate & upload all inputs upfront before launching the L4 GPU job
+    # Validate & upload all inputs upfront before launching the GPU job
     prepared: list[dict] = []
     for entry in models:
         name = entry["name"]
@@ -1161,51 +1379,67 @@ def cmd_mesh(args: argparse.Namespace) -> None:
             uploaded_rels.append(in_rel)
 
         out_rel = f"out/{name}.glb"
-        prepared.append(
-            {
-                "entry": entry,
-                "name": name,
-                "inputs": uploaded_rels,
-                "output": out_rel,
-                "simplify": float(entry.get("simplify", manifest.get("simplify", 0.95))),
-                "tex_size": int(entry.get("textureSize", manifest.get("textureSize", 1024))),
-                "seed": int(entry.get("seed", manifest.get("seed", 42))),
-                "steps": int(entry.get("steps", manifest.get("steps", 12))),
-                "multiimage_algo": str(entry.get("multiimageAlgo", manifest.get("multiimageAlgo", "stochastic"))),
-            }
-        )
+        item_spec: dict = {
+            "entry": entry,
+            "name": name,
+            "inputs": uploaded_rels,
+            "output": out_rel,
+            "seed": int(entry.get("seed", manifest.get("seed", 42))),
+        }
+        if eng_name == "trellis2":
+            item_spec.update(
+                {
+                    "pipeline_type": str(entry.get("pipelineType", manifest.get("pipelineType", "1024_cascade"))),
+                    "decimation": int(entry.get("decimation", manifest.get("decimation", 100000))),
+                    "tex_size": int(entry.get("textureSize", manifest.get("textureSize", 2048))),
+                    "steps": int(entry.get("steps", manifest.get("steps", 12))),
+                }
+            )
+        elif eng_name == "hunyuan3d":
+            item_spec.update(
+                {
+                    "max_num_view": int(entry.get("maxNumView", manifest.get("maxNumView", 6))),
+                    "paint_res": int(entry.get("paintRes", manifest.get("paintRes", 512))),
+                    "tex_size": int(entry.get("textureSize", manifest.get("textureSize", 2048))),
+                    "steps": int(entry.get("steps", manifest.get("steps", 50))),
+                }
+            )
+        else:
+            item_spec.update(
+                {
+                    "simplify": float(entry.get("simplify", manifest.get("simplify", 0.95))),
+                    "tex_size": int(entry.get("textureSize", manifest.get("textureSize", 1024))),
+                    "steps": int(entry.get("steps", manifest.get("steps", 12))),
+                    "multiimage_algo": str(entry.get("multiimageAlgo", manifest.get("multiimageAlgo", "stochastic"))),
+                }
+            )
+        prepared.append(item_spec)
 
     if len(prepared) == 1:
         item = prepared[0]
-        env_arg = build_gcp_mesh_env(item["entry"], manifest, item["inputs"], item["output"])
-        mode_desc = f"{len(item['inputs'])}-view multi-image" if len(item["inputs"]) > 1 else "single-view"
-        print(f"[mesh] Running '{item['name']}' ({mode_desc}) on {job} ({region})...")
+        env_arg = build_gcp_mesh_env(item["entry"], manifest, item["inputs"], item["output"], engine=eng_name)
+        if eng_name == "trellis2":
+            mode_desc = item["pipeline_type"]
+        elif eng_name == "hunyuan3d":
+            mode_desc = "shape+pbr"
+        else:
+            mode_desc = f"{len(item['inputs'])}-view multi-image" if len(item["inputs"]) > 1 else "single-view"
+        print(f"[mesh] Running '{item['name']}' ({eng_name} · {mode_desc}) on {job} ({region})...")
     else:
-        batch_payload = [
-            {
-                "name": item["name"],
-                "inputs": item["inputs"],
-                "output": item["output"],
-                "simplify": item["simplify"],
-                "tex_size": item["tex_size"],
-                "seed": item["seed"],
-                "steps": item["steps"],
-                "multiimage_algo": item["multiimage_algo"],
-            }
-            for item in prepared
-        ]
-        batch_rel = f"in/batch_{int(time.time())}.json"
+        batch_payload = [{k: v for k, v in item.items() if k != "entry"} for item in prepared]
+        batch_rel = f"in/batch_{eng_name}_{int(time.time())}.json"
         tmp_batch = out_dir / ".banana-mesh-batch.json"
         tmp_batch.write_text(json.dumps(batch_payload, indent=2), encoding="utf-8")
         subprocess.run(["gcloud", "storage", "cp", str(tmp_batch), f"gs://{bucket}/{batch_rel}", "--quiet"], check=True)
         tmp_batch.unlink(missing_ok=True)
-        env_arg = f"BATCH_JSON_REL={batch_rel}"
-        print(f"[mesh] Running {len(prepared)} models in 1 batched L4 job on {job} ({region})...")
+        env_prefix = "PYTORCH_CUDA_ALLOC_CONF=," if eng_name in ("trellis2", "hunyuan3d") else ""
+        env_arg = f"{env_prefix}BATCH_JSON_REL={batch_rel}"
+        print(f"[mesh] Running {len(prepared)} models in 1 batched {eng_name} job on {job} ({region})...")
 
     t0 = time.monotonic()
     subprocess.run(
         [
-            "gcloud",
+            *eng["gcloud_prefix"],
             "run",
             "jobs",
             "execute",
@@ -1219,21 +1453,37 @@ def cmd_mesh(args: argparse.Namespace) -> None:
         check=True,
     )
     elapsed = time.monotonic() - t0
-    total_cost = elapsed * GCP_L4_COST_PER_SEC
+    total_cost = elapsed * eng["rate_per_sec"]
+
+    jpeg_pack = (not args.no_jpeg) and bool(manifest.get("jpegTextures", eng_name == "trellis2"))
+    jpeg_quality = int(manifest.get("jpegQuality", 92))
 
     for item in prepared:
         name = item["name"]
         dest_glb = out_dir / f"{name}.glb"
         subprocess.run(["gcloud", "storage", "cp", f"gs://{bucket}/{item['output']}", str(dest_glb), "--quiet"], check=True)
-        size_mb = dest_glb.stat().st_size / (1024 * 1024)
-        print(f"OK  {name:30s} -> {dest_glb} ({size_mb:.2f} MB)")
+        if jpeg_pack:
+            before_b, after_b = repack_glb_jpeg(dest_glb, quality=jpeg_quality)
+            if after_b < before_b:
+                print(
+                    f"OK  {name:30s} -> {dest_glb} "
+                    f"({before_b / (1024 * 1024):.2f} MB -> {after_b / (1024 * 1024):.2f} MB JPEG-packed)"
+                )
+            else:
+                print(f"OK  {name:30s} -> {dest_glb} ({after_b / (1024 * 1024):.2f} MB)")
+        else:
+            size_mb = dest_glb.stat().st_size / (1024 * 1024)
+            print(f"OK  {name:30s} -> {dest_glb} ({size_mb:.2f} MB)")
 
         if args.preview:
             previews = render_blender_preview(dest_glb, preview_dir)
             if previews:
-                print(f"    Blender 4-angle previews saved in {preview_dir}")
+                print(f"    Blender 4-angle + face-zoom previews saved in {preview_dir}")
 
-    print(f"Generated {len(prepared)} GLB model(s) in {elapsed:.1f}s | Est. total GCP L4 cost: ${total_cost:.4f} (idle: $0.00/hr)")
+    print(
+        f"Generated {len(prepared)} GLB model(s) in {elapsed:.1f}s ({eng_name}) | "
+        f"Est. total GCP cost: ${total_cost:.4f} (idle: $0.00/hr)"
+    )
 
 
 def cmd_credits(args: argparse.Namespace) -> None:
@@ -1340,15 +1590,17 @@ def main(argv: list[str] | None = None) -> None:
     p_tt.add_argument("--estimate", action="store_true", help="Estimate cost without calling the API")
     p_tt.set_defaults(func=cmd_tts)
 
-    p_me = sub.add_parser("mesh", aliases=["glb"], help="Convert single or multi-view reference PNGs to 3D .glb via zero-idle GCP Cloud Run L4 TRELLIS")
+    p_me = sub.add_parser("mesh", aliases=["glb"], help="Convert reference PNGs to 3D PBR .glb via zero-idle GCP Cloud Run (TRELLIS.2 Blackwell default)")
     p_me.add_argument("manifest", help="Path to meshes.json")
     p_me.add_argument("--only", help="Comma-separated subset of model names")
+    p_me.add_argument("--engine", choices=list(MESH_ENGINES), help=f"3D engine (default: {DEFAULT_MESH_ENGINE})")
     p_me.add_argument("--project", help="GCP project ID (or BANANA_GCP_PROJECT)")
     p_me.add_argument("--region", help=f"GCP Cloud Run region (default: {DEFAULT_GCP_REGION})")
-    p_me.add_argument("--job", help=f"Cloud Run Job name (default: {DEFAULT_GCP_JOB})")
+    p_me.add_argument("--job", help=f"Cloud Run Job name (default per engine; trellis2={DEFAULT_GCP_JOB})")
     p_me.add_argument("--bucket", help="GCS bucket mounted by the Cloud Run Job")
-    p_me.add_argument("--estimate", action="store_true", help="Estimate GCP L4 cost without running a job")
-    p_me.add_argument("--preview", action="store_true", help="Render 4-angle PNG contact previews via local headless Blender")
+    p_me.add_argument("--estimate", action="store_true", help="Estimate GCP GPU cost without running a job")
+    p_me.add_argument("--preview", action="store_true", help="Render 4-angle + 2x face-zoom PNG previews via local headless Blender")
+    p_me.add_argument("--no-jpeg", action="store_true", help="Keep raw uncompressed PNG textures inside exported GLB (skip core-glTF JPEG packing)")
     p_me.set_defaults(func=cmd_mesh)
 
     args = parser.parse_args(argv)

@@ -87,24 +87,30 @@ banana-batch tts examples/tts.json --only announcer-ready-go
 - **Multi-speaker:** Pass `"speakers": {"Guide": "Kore", "Player": "Puck"}` in a line entry and format `"text"` with `Guide: ...` / `Player: ...` lines.
 - **Auto-WAV:** Gemini TTS returns headerless 16-bit LE PCM (`audio/L16; rate=24000`); `banana-batch tts` automatically wraps it in a standard RIFF/WAV header.
 
-### 3D Meshes (`mesh` / `glb` via GCP Cloud Run L4 TRELLIS)
+### 3D Meshes (`mesh` / `glb` via GCP Cloud Run Blackwell — TRELLIS.2 Default)
 
-Convert one or more transparent `banana-batch` PNG renders into a textured 360° `.glb` 3D model using open-source **Microsoft TRELLIS** (`microsoft/TRELLIS-image-large`) running on a private, zero-idle **Google Cloud Run Job** (`1× NVIDIA L4`, scales immediately to `$0/hr` on exit).
+Convert transparent `banana-batch` front-3/4 PNG renders into high-detail PBR `.glb` 3D models using **Microsoft TRELLIS.2-4B (`1024_cascade`)** running on a private, zero-idle **Google Cloud Run Job** (`0.5× NVIDIA RTX PRO 6000` · 48 GB VRAM, scales immediately to `$0/hr` on exit). Also supports `--engine hunyuan3d` and legacy `--engine trellis1` (NVIDIA L4).
 
 ```sh
 # Dry-run cost estimate (offline, $0):
 banana-batch mesh examples/meshes.json --estimate
 
-# Convert a single-view or multi-view model (alias: glb):
-banana-batch mesh examples/meshes.json --only hero-single-view --preview
-banana-batch glb  examples/meshes.json --only hero-multi-view --preview
+# Generate all models in ONE single GPU boot + JPEG-pack textures + 4-angle & 2x face Blender previews:
+banana-batch mesh examples/meshes.json --preview
+
+# Generate a single model or switch engines:
+banana-batch glb  examples/meshes.json --only hero-character --preview
+banana-batch mesh examples/meshes.json --engine hunyuan3d --preview
+banana-batch mesh examples/meshes.json --no-jpeg   # keep raw uncompressed PNG textures
 ```
 
-- **Manifest (`examples/meshes.json`):** Each entry in `"models"` accepts either `"image": "front.png"` (single-view) or `"images": ["front.png", "back.png", "side.png"]` (multi-view via `pipeline.run_multi_image(..., mode="stochastic" | "multidiffusion")`).
-- **Default GCP config:** Set `project`, `region`, `job`, and `bucket` in `meshes.json`, via CLI flags (`--project`, `--region`, `--job`, `--bucket`), or once in `~/.config/banana-batch/.env` (`BANANA_GCP_PROJECT`, `BANANA_GCP_REGION`, `BANANA_GCP_JOB`, `BANANA_GCP_BUCKET`).
-- **Local 4-angle inspection:** Pass `--preview` (requires `blender` on `PATH`) to render `front`, `front34`, `side`, and `back` PNGs into `<outDir>/previews/` without opening a GUI.
-- **Reusable Cloud Run container:** Source lives in `gcp/trellis-job/` (`Dockerfile`, `cloudbuild.yaml`, `run_job.py`). Uses `HF_HUB_OFFLINE=1` with weights cached in GCS (staged sequentially to local `/tmp` RAM disk to avoid `safetensors` random `mmap()` slowdown over `gcsfuse`) and caches compiled CUDA JIT extensions + DINOv2 back to GCS after the first run.
-- **Cost guardrails:** Cloud Run Jobs have **no public URL**, scale to **0** immediately (`$0/hr` idle), and should always be deployed with `--no-gpu-zonal-redundancy --max-retries=0 --task-timeout=600s` plus a GCP Billing Budget alert (`--credit-types-treatment=exclude-all-credits`).
+- **Recommended 3-stage recipe (proven on stylized Nintendo/Pixar toybox characters):**
+  1. **2D Style-Locked Concept (`banana-batch submit`):** Generate bust portrait first, then lock a **single front-3/4 render** to that portrait on `#FF00FF` and chroma-key via `banana-batch fetch --export`.
+  2. **Batched 3D PBR (`banana-batch mesh` · `trellis2` default):** Batch 2–5 models in one `trellis2-pro6000-job` boot (`1024_cascade`, `decimation: 100000`, `textureSize: 2048`, `steps: 12`, `seed: 42`) → `~$0.08–$0.12/model`. Automatically clears `PYTORCH_CUDA_ALLOC_CONF` for NVIDIA MIG `2g.48gb` and invokes `gcloud beta run jobs execute`.
+  3. **Auto Web Packing & Blender QA (`--preview`):** Automatically repacks embedded 2K PNG textures inside each `.glb` to core glTF 2.0 JPEG (`quality=92`, `4:4:4`) — cutting file sizes in half (`~13.5 MB → ~5.5–6 MB`) with zero visible loss — and renders 4 studio angles + a 2× front-face close-up (`<outDir>/previews/`) in headless Blender for visual sign-off before wiring into your game.
+- **Default GCP config:** Set `engine`, `project`, `region`, `job`, and `bucket` in `meshes.json`, via CLI flags (`--engine`, `--project`, `--region`, `--job`, `--bucket`), or once in `~/.config/banana-batch/.env` (`BANANA_GCP_PROJECT`, `BANANA_GCP_REGION`, `BANANA_GCP_JOB`, `BANANA_GCP_BUCKET`).
+- **Reusable Cloud Run containers:** Source lives in `gcp/trellis2-job/` (recommended), `gcp/hunyuan3d-job/`, and `gcp/trellis-job/` (`Dockerfile`, `cloudbuild.yaml`, `run_job.py`). Runner scripts execute from GCS (`/mnt/gcs/scripts/`) so updates take 2 seconds with zero Docker rebuild.
+- **Cost guardrails:** Cloud Run Jobs have **no public URL**, scale to **0** immediately (`$0/hr` idle), and deploy with `--no-gpu-zonal-redundancy --max-retries=0` plus a GCP Billing Budget alert (`--credit-types-treatment=exclude-all-credits`).
 
 #### Lessons Learned: Portrait-First Style Locking for 3D Characters
 

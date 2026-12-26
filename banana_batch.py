@@ -79,11 +79,12 @@ MESH_ENGINES: dict[str, dict] = {
     },
 }
 
-# Flat per-track pricing (USD) for Lyria 3 music generation (no Batch API)
+# Flat per-track pricing (USD) for Lyria music generation (no Batch API)
 MUSIC_PRICING = {
     "lyria-3-clip-preview": 0.04,
     "lyria-3-pro-preview": 0.08,
     "lyria-3.5": 0.08,
+    "lyria-4": 0.10,
 }
 
 # Token pricing per 1M tokens (USD) for Gemini TTS (~25 audio tokens/sec)
@@ -2299,7 +2300,7 @@ def main(argv: list[str] | None = None) -> None:
     p_ex.add_argument("--format", choices=["webp", "png"], help="Override output image format (default: png for pixelArt, webp otherwise)")
     p_ex.set_defaults(func=cmd_export)
 
-    p_mu = sub.add_parser("music", help="Generate music/jingles via Lyria 3 (lyria-3-clip-preview / lyria-3-pro-preview / lyria-3.5)")
+    p_mu = sub.add_parser("music", help="Generate music/jingles via Lyria (lyria-4 / lyria-3.5 / lyria-3-pro-preview / lyria-3-clip-preview)")
     p_mu.add_argument("manifest", help="Path to music.json")
     p_mu.add_argument("--only", help="Comma-separated subset of track names")
     p_mu.add_argument("--workers", type=int, default=3, help="Parallel worker count (default: 3)")

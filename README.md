@@ -85,7 +85,7 @@ banana-batch music examples/music.json --workers 3
 banana-batch music examples/music.json --only title-theme
 ```
 
-- **Models:** `lyria-3-clip-preview` (`$0.04` per 30s clip, fast ~10–15s), `lyria-3-pro-preview` or `lyria-3.5` (`$0.08` per full ~3 min track).
+- **Models:** `lyria-4` (`$0.10` per full 48 kHz stereo track), `lyria-3.5` / `lyria-3-pro-preview` (`$0.08` per full ~3 min track), `lyria-3-clip-preview` (`$0.04` per 30s clip, fast ~10–15s).
 - **Best for:** Title themes, looping level music, ambient beds, musical victory/level-up stingers (set `"instrumental": true` for game loops; optionally pass `"imageReference"` to match a screenshot/mood board).
 - **Not ideal for:** Dry one-shot SFX/foley (clicks, footsteps, hits, explosions) — Lyria always generates ~30s musical tracks; use Web Audio, local Stable Audio Open, or ElevenLabs SFX for dry one-shots.
 - **No Batch API:** Lyria 3 only supports synchronous `generateContent` (no `batchGenerateContent`), so `--workers 3` runs clips in parallel.

@@ -91,13 +91,14 @@ class BananaBatchTests(unittest.TestCase):
             "tracks": [
                 {"name": "t1", "prompt": "Bouncy brass funk."},
                 {"name": "t2", "model": "lyria-3-pro-preview", "prompt": "Full driving synth rock."},
+                {"name": "t3", "model": "lyria-4", "prompt": "Upbeat snow kart anthem."},
             ],
         }
         req = bb.build_music_request(manifest, Path("."), manifest["tracks"][0])
         self.assertEqual(req["generationConfig"]["responseModalities"], ["AUDIO", "TEXT"])
         self.assertIn("Instrumental only", req["contents"][0]["parts"][0]["text"])
         est = bb.estimate_music_manifest(manifest, manifest["tracks"])
-        self.assertAlmostEqual(est["total"], 0.12, places=4)
+        self.assertAlmostEqual(est["total"], 0.22, places=4)
 
     def test_tts_single_and_multispeaker_request(self):
         manifest = {"model": "gemini-2.5-flash-preview-tts", "voice": "Puck", "style": "Say cheerfully:"}

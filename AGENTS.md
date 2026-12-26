@@ -1,6 +1,46 @@
-# Agent notes
+# Agent Notes — `banana-batch`
 
-## GitHub account: ALWAYS bobber205
-- This repo belongs to `bobber205`. ALWAYS use the bobber205 GitHub login, never any other account.
-- Every `gh` call runs as bobber205: `GH_CONFIG_DIR=~/.config/gh-bobber205 gh ...`. If `gh auth status` shows another active account, switch with `gh auth switch -u bobber205` before doing anything on GitHub.
-- Commits and pushes go out as bobber205 (`~/.gitconfig` `includeIf` for `~/personal/wait-projects/`). Don't change the repo's git identity or credential helper.
+## GitHub Account: ALWAYS `bobber205`
+- This repo belongs to `bobber205`. ALWAYS authenticate all GitHub/git remote commands as `bobber205` using inline token auth:
+  - `GH_TOKEN="$(gh auth token --user bobber205)" gh ...`
+  - `(export GH_TOKEN="$(gh auth token --user bobber205)"; git -c credential.helper= -c url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf="https://github.com/" push origin main)`
+- Never print or log the token value, and don't change the repo's git identity.
+
+## Core CLI Policy (Reproducibility First)
+All 2D art, 3D meshes, music, TTS, and GCP 3D infrastructure provisioning across personal projects MUST go through `banana-batch` CLI commands (avoid ad-hoc one-off scripts so every asset and server can be reproduced cleanly with another `GEMINI_API_KEY` or GCP project):
+
+1. **2D Sprites & Concept Art (`gemini-nano-banana-3`):**
+   - **ALWAYS use `banana-batch submit`** (50%-off Gemini Batch API, `~$0.023/1K`) even for a single image — **NEVER `run-now`** unless explicitly instructed by the user.
+   - Use `#FF00FF` chroma background (`"chroma": true`) and `banana-batch fetch <job.json> --export`.
+   - **Character portrait-first style locking:** Generate the bust portrait first (`[styleRef, photo]`), then lock the full-body front-3/4 render to `[styleRef, portrait]` (+ photo in `references`), repeating explicit face/eye rules inside the asset prompt.
+   - **3/4 perspective inputs for 3D:** Always generate 3/4 perspective views (never flat orthographic front views) before sending images to `banana-batch mesh`.
+
+2. **3D PBR Meshes (`banana-batch mesh` / `glb`):**
+   - **Default engine:** `trellis2` (**Microsoft TRELLIS.2-4B**, `1024_cascade`, `decimation=100000`, `textureSize=2048`, `steps=12`, `seed=42`) on zero-idle GCP Cloud Run **`0.5× NVIDIA RTX PRO 6000` Blackwell** (`48 GB VRAM`, `trellis2-pro6000-job`, `$0/hr` idle).
+   - **Batch multiple models in one GPU boot** via `meshes.json` (`BATCH_JSON_REL`) to amortize ~2–3 min container/weight startup across 3–5 models (`~$0.08–$0.14/model`).
+   - **Auto web JPEG packing:** Enabled by default (`repack_glb_jpeg`, core glTF 2.0 `image/jpeg`, `quality=92`, `4:4:4`, `--no-jpeg` to keep raw PNGs) — shrinks GLBs ~55% with zero visible loss.
+   - **Always pass `--preview`** to generate 4-angle studio renders + a 2× front-face close-up (`<outDir>/previews/`) in headless Blender for user approval before wiring models into a game.
+   - Alternative engines: `--engine hunyuan3d` (Hunyuan3D-2.1 Blackwell, ungated) and `--engine trellis1` (legacy L4).
+
+3. **Job Monitoring (`mesh-status` & `monitor`):**
+   - Terminal status + live container progress logs + est. cost: `banana-batch mesh-status [--engine trellis2] [--limit 5] [--logs 20]`
+   - Live auto-refreshing local web dashboard (Cloud Run 3D jobs + Cloud Builds + local 2D `.banana-batch-job.json` files): `banana-batch monitor --port 5174`
+
+4. **Switching Keys & Recreating GCP Infrastructure (`setup` & `setup-gcp`):**
+   - Switch `GEMINI_API_KEY` or global GCP defaults (`BANANA_GCP_PROJECT`, `BANANA_GCP_REGION`, `BANANA_GCP_BUCKET`): `banana-batch setup --api-key "..." --project "..."` (supports `--env-file <profile.env>`, writes `chmod 600`).
+   - Recreate the entire zero-idle Blackwell 3D server on a brand-new GCP project in 1 command: `banana-batch setup-gcp --project <NEW_PROJECT> [--dry-run] [--engine trellis2]`.
+
+## Hard-Won Blackwell Cloud Run & Cloud Build Rules (Do NOT Regress)
+- **Fractional GPU (`0.5× RTX PRO 6000`)** requires `gcloud beta run jobs deploy/execute` with `--gpu=0.5 --gpu-type=nvidia-rtx-pro-6000 --no-gpu-zonal-redundancy --cpu=10 --memory=40Gi --max-retries=0`.
+- **NVIDIA MIG `2g.48gb` quirk:** MUST pass `PYTORCH_CUDA_ALLOC_CONF=` (empty) and clear it in Python before `import torch` — `expandable_segments:True` crashes with `CUDA driver error: operation not supported`.
+- **Never `mmap` weights directly over GCSFuse:** Always parallel-stage required checkpoints to `/tmp` (`ThreadPoolExecutor(8)` × `16 MB` sequential reads), load into GPU VRAM, and clean `/tmp` immediately.
+- **`1536_cascade` OOM guard:** On `<64 GB` VRAM, `run_job_v2.py` must keep `pipeline.low_vram = True` whenever any item uses `1536_cascade` so `CuMesh` decode never OOMs.
+- **Cloud Build `E2_HIGHCPU_8` (8 GB RAM):** Keep `MAX_JOBS=2` (`MAX_JOBS=3` OOM-thrashes `CuMesh`), compile `TORCH_CUDA_ARCH_LIST="12.0"` only, and never `import flex_gemm` in CPU-only build checks.
+- **Hot-patchable runner scripts:** Container entrypoints run `exec python /mnt/gcs/scripts/<runner>.py` so runner fixes deploy in 2 seconds with zero Docker rebuild.
+
+## Development & Verification
+- Zero third-party Python dependencies beyond `Pillow` (pure Python 3 stdlib CLI).
+- Run the full unit test suite after any edit:
+  ```sh
+  python3 -m unittest discover -s tests -v
+  ```

@@ -382,6 +382,74 @@ class BananaBatchTests(unittest.TestCase):
         # --dry-run succeeds offline without calling gcloud
         bb.main(["setup-gcp", "--project", "brand-new-proj", "--dry-run"])
 
+    def test_mesh_status_and_monitor_snapshot(self) -> None:
+        from unittest.mock import patch
+
+        class FakeProc:
+            def __init__(self, returncode=0, stdout="", stderr=""):
+                self.returncode = returncode
+                self.stdout = stdout
+                self.stderr = stderr
+
+        execs_json = json.dumps([
+            {
+                "metadata": {"name": "trellis2-pro6000-job-abc12", "creationTimestamp": "2026-12-26T00:00:00Z"},
+                "status": {
+                    "startTime": "2026-12-26T00:00:00Z",
+                    "completionTime": "2026-12-26T00:05:00Z",
+                    "conditions": [{"type": "Completed", "status": "True"}],
+                },
+            }
+        ])
+        builds_json = json.dumps([
+            {
+                "id": "build-12345678",
+                "status": "SUCCESS",
+                "startTime": "2026-12-26T00:00:00Z",
+                "finishTime": "2026-12-26T00:10:00Z",
+                "images": ["us-central1-docker.pkg.dev/demo/repo/trellis2-blackwell:latest"],
+                "logUrl": "https://console.cloud.google.com/cloud-build/builds/build-12345678",
+            }
+        ])
+
+        def fake_run(cmd, capture_output=False, text=False, check=False):
+            if "executions" in cmd:
+                if "trellis2-pro6000-job" in " ".join(cmd):
+                    return FakeProc(0, execs_json)
+                return FakeProc(0, "[]")
+            if "logging" in cmd:
+                return FakeProc(0, "2026-12-26T00:04:00Z\t[2/5] Done prop-launch-bridge\n2026-12-26T00:01:00Z\tGCSFuse Config noise\n")
+            if "builds" in cmd:
+                return FakeProc(0, builds_json)
+            return FakeProc(0, "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / ".banana-batch-job.json").write_text(
+                json.dumps({"jobName": "batches/demo123", "model": "gemini-nano-banana-3"}),
+                encoding="utf-8",
+            )
+            with patch.object(bb.subprocess, "run", side_effect=fake_run):
+                st = bb.fetch_gcp_mesh_status("demo-proj", "us-central1", "trellis2-pro6000-job", "trellis2")
+                self.assertEqual(len(st["executions"]), 1)
+                self.assertEqual(st["executions"][0]["state"], "SUCCEEDED")
+                self.assertAlmostEqual(st["executions"][0]["durationSec"], 300.0, places=1)
+                self.assertAlmostEqual(st["executions"][0]["estCost"], 300.0 * bb.MESH_ENGINES["trellis2"]["rate_per_sec"], places=4)
+                # GCSFuse config noise is filtered out, real progress log kept
+                self.assertEqual(len(st["logs"]), 1)
+                self.assertIn("prop-launch-bridge", st["logs"][0])
+
+                # CLI command runs cleanly
+                bb.main(["mesh-status", "--project", "demo-proj", "--limit", "2", "--logs", "5"])
+
+                # Monitor snapshot combines GPU jobs, Cloud Builds, and local 2D batch files
+                snap = bb.collect_monitor_snapshot("demo-proj", "us-central1", tdir)
+                self.assertEqual(len(snap["gpuJobs"]), 1)
+                self.assertEqual(len(snap["builds"]), 1)
+                self.assertEqual(snap["builds"][0]["image"], "trellis2-blackwell:latest")
+                self.assertEqual(len(snap["localBatches"]), 1)
+                self.assertEqual(snap["localBatches"][0]["job"], "batches/demo123")
+
 
 if __name__ == "__main__":
     unittest.main()

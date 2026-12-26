@@ -3,7 +3,7 @@
 Reusable **Gemini Media CLI** for personal projects (games, macOS apps, web projects) — covering **Nano Banana 3** (2D sprites & art), **Lyria 3** (music & stingers), and **Gemini TTS** (voices & announcer lines) using one `GEMINI_API_KEY`.
 
 - **2D Sprites (`gemini-nano-banana-3`):** **50% cheaper** via the Gemini Batch API (`submit` → `status` → `fetch`), shared `style` + multimodal `styleReference` for consistency, and zero-halo offline `#FF00FF` chroma-keying + strip slicing + 2x WebP export (`export`).
-- **3D Meshes (`mesh` / `glb` via GCP Cloud Run Blackwell / L4):** Convert `banana-batch` PNGs into high-detail PBR `.glb` 3D models on zero-idle serverless GPUs (`$0/hr` idle) — supporting **Microsoft TRELLIS.2-4B** (`1024_cascade` / `1536_cascade`, `0.5× NVIDIA RTX PRO 6000` 48 GB VRAM, recommended!), **Tencent Hunyuan3D-2.1**, and legacy **TRELLIS-1** (`NVIDIA L4`), with multi-model single-boot batching and 4-angle headless Blender previews (`--preview`).
+- **3D Meshes (`mesh` / `glb` via GCP Cloud Run Blackwell / L4):** Convert `banana-batch` PNGs into high-detail PBR `.glb` 3D models on zero-idle serverless GPUs (`$0/hr` idle) — supporting **Microsoft TRELLIS.2-4B** (`1024_cascade` / `1536_cascade`, `0.5× NVIDIA RTX PRO 6000` 48 GB VRAM, recommended!), **Tencent Hunyuan3D-2.1**, and legacy **TRELLIS-1** (`NVIDIA L4`), with multi-model single-boot batching, automatic core-glTF JPEG packing, 4-angle + 2× face Blender previews (`--preview`), and built-in job monitoring (`mesh-status` & `monitor`).
 - **Music & Jingles (`lyria-3-clip-preview` / `lyria-3-pro-preview` / `lyria-3.5`):** Parallel stereo MP3 generation for title themes, stage loops, ambient beds, and musical stingers (`music`).
 - **Voice & Announcer Lines (`gemini-2.5-flash-preview-tts` / `gemini-3.8-flash-tts`):** Single-speaker and multi-speaker dialogue/callouts with automatic raw `audio/L16` PCM → playable `.wav` wrapping (`tts`).
 - **Zero SDK dependencies:** pure Python 3 stdlib + `Pillow` (for local WebP sprite export).
@@ -130,6 +130,19 @@ banana-batch mesh examples/meshes.json --no-jpeg   # keep raw uncompressed PNG t
 - **Default GCP config:** Set `engine`, `project`, `region`, `job`, and `bucket` in `meshes.json`, via CLI flags (`--engine`, `--project`, `--region`, `--job`, `--bucket`), or once in `~/.config/banana-batch/.env` (`BANANA_GCP_PROJECT`, `BANANA_GCP_REGION`, `BANANA_GCP_JOB`, `BANANA_GCP_BUCKET`).
 - **Reusable Cloud Run containers:** Source lives in `gcp/trellis2-job/` (recommended), `gcp/hunyuan3d-job/`, and `gcp/trellis-job/` (`Dockerfile`, `cloudbuild.yaml`, `run_job.py`). Runner scripts execute from GCS (`/mnt/gcs/scripts/`) so updates take 2 seconds with zero Docker rebuild.
 - **Cost guardrails:** Cloud Run Jobs have **no public URL**, scale to **0** immediately (`$0/hr` idle), and deploy with `--no-gpu-zonal-redundancy --max-retries=0` plus a GCP Billing Budget alert (`--credit-types-treatment=exclude-all-credits`).
+
+#### Monitoring Running Jobs (`mesh-status` & `monitor`)
+
+Track active or completed 3D GPU runs, Docker Cloud Builds, estimated costs, and local 2D Gemini batch jobs directly from `banana-batch`:
+
+```sh
+# Quick terminal check of Cloud Run 3D executions, elapsed time, est. cost & latest container progress logs:
+banana-batch mesh-status
+banana-batch mesh-status --engine hunyuan3d --limit 5 --logs 30
+
+# Launch a live auto-refreshing local web dashboard (Cloud Run 3D jobs + Cloud Builds + local 2D batches):
+banana-batch monitor --port 5174
+```
 
 #### Lessons Learned: Portrait-First Style Locking for 3D Characters
 

@@ -26,11 +26,14 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 import wave
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 API_BASE = "https://generativelanguage.googleapis.com"
@@ -1904,6 +1907,336 @@ def cmd_setup_gcp(args: argparse.Namespace) -> None:
     print("Tip: Add a $10 safety budget alert in GCP Billing (Billing -> Budgets & alerts) so GPU usage never surprises you.")
 
 
+def fetch_gcp_mesh_status(
+    project: str,
+    region: str,
+    job: str,
+    engine: str,
+    limit: int = 5,
+    log_lines: int = 20,
+) -> dict:
+    """Query Cloud Run executions & container progress logs for a banana-batch 3D GPU job."""
+    rate = MESH_ENGINES.get(engine, MESH_ENGINES[DEFAULT_MESH_ENGINE])["rate_per_sec"]
+    proc = subprocess.run(
+        [
+            "gcloud", "run", "jobs", "executions", "list",
+            f"--job={job}",
+            f"--region={region}",
+            f"--project={project}",
+            f"--limit={limit}",
+            "--format=json",
+            "--quiet",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return {"job": job, "engine": engine, "error": proc.stderr.strip() or "Failed to list executions", "executions": [], "logs": []}
+
+    raw_execs = json.loads(proc.stdout or "[]")
+    executions = []
+    now = datetime.now(timezone.utc)
+    for ex in raw_execs:
+        meta = ex.get("metadata") or {}
+        st = ex.get("status") or {}
+        name = meta.get("name", "?")
+        start_s = st.get("startTime") or meta.get("creationTimestamp")
+        comp_s = st.get("completionTime")
+        conds = st.get("conditions") or []
+        state = "RUNNING"
+        for c in conds:
+            if c.get("type") == "Completed":
+                if c.get("status") == "True":
+                    state = "SUCCEEDED"
+                elif c.get("status") == "False":
+                    state = "FAILED"
+                break
+        dur_sec = None
+        if start_s:
+            try:
+                t0 = datetime.fromisoformat(start_s.replace("Z", "+00:00"))
+                t1 = datetime.fromisoformat(comp_s.replace("Z", "+00:00")) if comp_s else now
+                dur_sec = max(0.0, (t1 - t0).total_seconds())
+            except ValueError:
+                pass
+        executions.append(
+            {
+                "name": name,
+                "state": state,
+                "startTime": start_s,
+                "completionTime": comp_s,
+                "durationSec": dur_sec,
+                "estCost": (dur_sec * rate) if dur_sec is not None else None,
+                "consoleUrl": f"https://console.cloud.google.com/run/jobs/executions/details/{region}/{name}?project={project}",
+            }
+        )
+
+    logs: list[str] = []
+    if executions and log_lines > 0:
+        latest_name = executions[0]["name"]
+        log_proc = subprocess.run(
+            [
+                "gcloud", "logging", "read",
+                f'resource.type="cloud_run_job" AND labels."run.googleapis.com/execution_name"="{latest_name}"',
+                f"--project={project}",
+                f"--limit={log_lines}",
+                "--format=value(timestamp,textPayload)",
+                "--order=desc",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if log_proc.returncode == 0:
+            lines = [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()]
+            lines.reverse()
+            # Filter out noisy gcsfuse startup/mount dumps
+            logs = [ln for ln in lines if "GCSFuse Config" not in ln and "MountConfigsHeader" not in ln and "mount-id=" not in ln][-log_lines:]
+
+    return {"job": job, "engine": engine, "executions": executions, "logs": logs}
+
+
+def cmd_mesh_status(args: argparse.Namespace) -> None:
+    """Inspect active/recent GCP Cloud Run 3D GPU executions and stream latest container progress logs."""
+    project = args.project or load_env_value("BANANA_GCP_PROJECT", args.env_file)
+    if not project:
+        raise SystemExit("GCP project required: pass --project or configure BANANA_GCP_PROJECT via `banana-batch setup`.")
+    region = args.region or load_env_value("BANANA_GCP_REGION", args.env_file) or DEFAULT_GCP_REGION
+    engine = args.engine or DEFAULT_MESH_ENGINE
+    job = args.job or MESH_ENGINES[engine]["default_job"]
+
+    info = fetch_gcp_mesh_status(project, region, job, engine, limit=args.limit, log_lines=args.logs)
+    if info.get("error"):
+        raise SystemExit(f"ERROR querying {job}: {info['error']}")
+
+    print(f"=== {job} ({engine} · {region} · {project}) ===")
+    if not info["executions"]:
+        print("  (no executions yet)")
+        return
+    for ex in info["executions"]:
+        dur = f"{ex['durationSec']:.0f}s" if ex["durationSec"] is not None else "—"
+        cost = f"~${ex['estCost']:.3f}" if ex["estCost"] is not None else "—"
+        print(f"  {ex['name']:32s} {ex['state']:10s} {dur:>6s}  {cost}")
+    if info["logs"]:
+        print(f"\nLatest logs ({info['executions'][0]['name']}):")
+        for ln in info["logs"]:
+            print(f"  {ln}")
+
+
+def collect_monitor_snapshot(project: str | None, region: str, root_dir: Path) -> dict:
+    """Collect live status for Cloud Run 3D jobs, Cloud Builds, and local 2D Gemini batch job files."""
+    gpu_jobs: list[dict] = []
+    builds: list[dict] = []
+
+    if project:
+        for eng_name, spec in MESH_ENGINES.items():
+            st = fetch_gcp_mesh_status(project, region, spec["default_job"], eng_name, limit=2, log_lines=10)
+            if not st.get("error") and st["executions"]:
+                gpu_jobs.append(st)
+
+        b_proc = subprocess.run(
+            [
+                "gcloud", "builds", "list",
+                f"--region={region}",
+                f"--project={project}",
+                "--limit=5",
+                "--format=json",
+                "--quiet",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if b_proc.returncode == 0:
+            now = datetime.now(timezone.utc)
+            for b in json.loads(b_proc.stdout or "[]"):
+                st_s = b.get("startTime") or b.get("createTime")
+                fn_s = b.get("finishTime")
+                dur = None
+                if st_s:
+                    try:
+                        t0 = datetime.fromisoformat(st_s.replace("Z", "+00:00"))
+                        t1 = datetime.fromisoformat(fn_s.replace("Z", "+00:00")) if fn_s else now
+                        dur = max(0.0, (t1 - t0).total_seconds())
+                    except ValueError:
+                        pass
+                imgs = b.get("images") or []
+                builds.append(
+                    {
+                        "id": (b.get("id") or "")[:8],
+                        "status": b.get("status", "?"),
+                        "image": imgs[0].split("/")[-1] if imgs else "docker-build",
+                        "durationSec": dur,
+                        "estCost": (dur / 60.0 * 0.024) if dur is not None else None,
+                        "logUrl": b.get("logUrl", ""),
+                    }
+                )
+
+    local_batches: list[dict] = []
+    if root_dir.exists():
+        for jf in sorted(root_dir.rglob(".banana-batch-job.json"))[:12]:
+            try:
+                meta = json.loads(jf.read_text(encoding="utf-8"))
+                local_batches.append(
+                    {
+                        "path": str(jf.relative_to(root_dir)),
+                        "job": meta.get("jobName") or meta.get("name") or meta.get("job") or "?",
+                        "model": meta.get("model", DEFAULT_MODEL),
+                        "submittedAt": meta.get("submittedAt", ""),
+                    }
+                )
+            except Exception:
+                pass
+
+    return {
+        "updatedAt": time.strftime("%I:%M:%S %p"),
+        "project": project or "(unset)",
+        "region": region,
+        "gpuJobs": gpu_jobs,
+        "builds": builds,
+        "localBatches": local_batches,
+    }
+
+
+MONITOR_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <title>banana-batch · Live Job Monitor</title>
+  <style>
+    :root {
+      --bg-l: #f4f7fb; --bg-d: #0b1120;
+      --card-l: #ffffff; --card-d: #131c31;
+      --border-l: #d7e2f0; --border-d: #263556;
+      --text-l: #0f172a; --text-d: #e6eefc;
+      --muted-l: #475569; --muted-d: #94a3b8;
+      --accent-l: #0284c7; --accent-d: #38bdf8;
+      --ok-l: #15803d; --ok-d: #4ade80;
+      --err-l: #b91c1c; --err-d: #f87171;
+      --bg: var(--bg-l); --card: var(--card-l); --border: var(--border-l);
+      --text: var(--text-l); --muted: var(--muted-l); --accent: var(--accent-l);
+      --ok: var(--ok-l); --err: var(--err-l);
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: var(--bg-d); --card: var(--card-d); --border: var(--border-d); --text: var(--text-d); --muted: var(--muted-d); --accent: var(--accent-d); --ok: var(--ok-d); --err: var(--err-d); }
+    }
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-l), var(--bg-d)); --card: light-dark(var(--card-l), var(--card-d));
+        --border: light-dark(var(--border-l), var(--border-d)); --text: light-dark(var(--text-l), var(--text-d));
+        --muted: light-dark(var(--muted-l), var(--muted-d)); --accent: light-dark(var(--accent-l), var(--accent-d));
+        --ok: light-dark(var(--ok-l), var(--ok-d)); --err: light-dark(var(--err-l), var(--err-d));
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 20px 22px 48px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 1.4rem; }
+    h2 { font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 22px 0 10px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 15px 17px; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 6px; }
+    .badge { font-size: 0.7rem; font-weight: 800; padding: 2px 8px; border-radius: 999px; text-transform: uppercase; }
+    .SUCCEEDED, .SUCCESS { background: color-mix(in srgb, var(--ok) 18%, transparent); color: var(--ok); }
+    .RUNNING, .WORKING { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
+    .FAILED, .FAILURE { background: color-mix(in srgb, var(--err) 20%, transparent); color: var(--err); }
+    .muted { color: var(--muted); font-size: 0.82rem; }
+    a { color: var(--accent); text-decoration: none; font-weight: 600; font-size: 0.8rem; }
+    pre { margin: 10px 0 0; padding: 10px; border-radius: 8px; background: #070d19; color: #cbd5e1; color-scheme: dark; font-size: 0.72rem; max-height: 170px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>banana-batch · Live Job Monitor</h1>
+      <div class="muted" id="meta">Loading...</div>
+    </header>
+    <h2>Cloud Run 3D GPU Jobs ($0/hr Idle)</h2>
+    <div id="gpu" class="grid"></div>
+    <h2>Recent Cloud Builds</h2>
+    <div id="builds" class="grid"></div>
+    <h2>Local 2D Gemini Batch Jobs</h2>
+    <div id="batches" class="grid"></div>
+  </div>
+  <script>
+    const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+    const fmt = s => s == null ? "—" : (s >= 60 ? `${Math.floor(s/60)}m ${Math.round(s%60)}s` : `${Math.round(s)}s`);
+    async function tick() {
+      const r = await fetch("/api/status", { cache: "no-store" });
+      const d = await r.json();
+      document.getElementById("meta").textContent = `${d.project} (${d.region}) · Updated ${d.updatedAt} (auto 5s)`;
+      document.getElementById("gpu").innerHTML = (d.gpuJobs || []).map(j => {
+        const ex = j.executions[0] || {};
+        const cost = ex.estCost != null ? `~$${ex.estCost.toFixed(3)}` : "—";
+        const logs = (j.logs || []).join("\\n") || "(no recent log lines)";
+        return `<div class="card"><div class="row"><strong>${esc(j.job)}</strong><span class="badge ${esc(ex.state)}">${esc(ex.state)}</span></div>` +
+          `<div class="muted">${esc(j.engine)} · ${esc(ex.name)} · ${fmt(ex.durationSec)} · ${cost} · <a href="${esc(ex.consoleUrl)}" target="_blank">Logs ↗</a></div>` +
+          `<pre>${esc(logs)}</pre></div>`;
+      }).join("") || `<div class="muted">No Cloud Run GPU executions found yet.</div>`;
+      document.getElementById("builds").innerHTML = (d.builds || []).map(b => {
+        const cost = b.estCost != null ? `~$${b.estCost.toFixed(2)}` : "—";
+        return `<div class="card"><div class="row"><strong>${esc(b.image)}</strong><span class="badge ${esc(b.status)}">${esc(b.status)}</span></div>` +
+          `<div class="muted">${esc(b.id)} · ${fmt(b.durationSec)} · ${cost} ${b.logUrl ? `· <a href="${esc(b.logUrl)}" target="_blank">Cloud Build ↗</a>` : ""}</div></div>`;
+      }).join("") || `<div class="muted">No recent Cloud Builds.</div>`;
+      document.getElementById("batches").innerHTML = (d.localBatches || []).map(b =>
+        `<div class="card"><div class="row"><strong>${esc(b.path)}</strong><span class="muted">${esc(b.model)}</span></div><div class="muted">${esc(b.job)}</div></div>`
+      ).join("") || `<div class="muted">No .banana-batch-job.json files found under current directory.</div>`;
+    }
+    tick();
+    setInterval(tick, 5000);
+  </script>
+</body>
+</html>
+"""
+
+
+def cmd_monitor(args: argparse.Namespace) -> None:
+    """Start a local live-refreshing web dashboard monitoring Cloud Run 3D GPU jobs, Cloud Builds, and 2D Gemini batches."""
+    project = args.project or load_env_value("BANANA_GCP_PROJECT", args.env_file)
+    region = args.region or load_env_value("BANANA_GCP_REGION", args.env_file) or DEFAULT_GCP_REGION
+    root_dir = Path(args.root or ".").resolve()
+    port = int(args.port)
+
+    state = {"payload": collect_monitor_snapshot(project, region, root_dir), "lock": threading.Lock()}
+
+    def poller() -> None:
+        while True:
+            time.sleep(5)
+            snap = collect_monitor_snapshot(project, region, root_dir)
+            with state["lock"]:
+                state["payload"] = snap
+
+    threading.Thread(target=poller, daemon=True).start()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *a):
+            return
+
+        def do_GET(self):
+            if self.path.startswith("/api/status"):
+                with state["lock"]:
+                    body = json.dumps(state["payload"]).encode("utf-8")
+                ctype = "application/json; charset=utf-8"
+            else:
+                body = MONITOR_HTML.encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"banana-batch Live Job Monitor running at http://localhost:{port}/ (Ctrl+C to stop)", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="banana-batch", description="Nano Banana 3 Batch API & sprite pipeline CLI")
     parser.add_argument("--env-file", help="Path to .env file containing GEMINI_API_KEY")
@@ -1992,6 +2325,22 @@ def main(argv: list[str] | None = None) -> None:
     p_me.add_argument("--preview", action="store_true", help="Render 4-angle + 2x face-zoom PNG previews via local headless Blender")
     p_me.add_argument("--no-jpeg", action="store_true", help="Keep raw uncompressed PNG textures inside exported GLB (skip core-glTF JPEG packing)")
     p_me.set_defaults(func=cmd_mesh)
+
+    p_ms = sub.add_parser("mesh-status", help="Inspect active/recent GCP Cloud Run 3D GPU executions and latest progress logs")
+    p_ms.add_argument("--engine", choices=list(MESH_ENGINES), default=DEFAULT_MESH_ENGINE, help=f"3D engine to inspect (default: {DEFAULT_MESH_ENGINE})")
+    p_ms.add_argument("--project", help="GCP project ID (or BANANA_GCP_PROJECT)")
+    p_ms.add_argument("--region", help=f"GCP Cloud Run region (default: {DEFAULT_GCP_REGION})")
+    p_ms.add_argument("--job", help="Override Cloud Run Job name")
+    p_ms.add_argument("--limit", type=int, default=5, help="Max recent executions to show (default: 5)")
+    p_ms.add_argument("--logs", type=int, default=20, help="Latest log lines to show for the most recent execution (default: 20)")
+    p_ms.set_defaults(func=cmd_mesh_status)
+
+    p_mon = sub.add_parser("monitor", help="Launch a live auto-refreshing local web dashboard for 3D GPU jobs, Cloud Builds, and 2D batches")
+    p_mon.add_argument("--port", type=int, default=5174, help="Local HTTP port (default: 5174)")
+    p_mon.add_argument("--project", help="GCP project ID (or BANANA_GCP_PROJECT)")
+    p_mon.add_argument("--region", help=f"GCP region (default: {DEFAULT_GCP_REGION})")
+    p_mon.add_argument("--root", default=".", help="Directory to scan for local .banana-batch-job.json files (default: .)")
+    p_mon.set_defaults(func=cmd_monitor)
 
     args = parser.parse_args(argv)
     args.func(args)

@@ -14,6 +14,7 @@ All 2D art, 3D meshes, music, TTS, and GCP 3D infrastructure provisioning across
    - Use `#FF00FF` chroma background (`"chroma": true`) and `banana-batch fetch <job.json> --export`.
    - **Character portrait-first style locking:** Generate the bust portrait first (`[styleRef, photo]`), then lock the full-body front-3/4 render to `[styleRef, portrait]` (+ photo in `references`), repeating explicit face/eye rules inside the asset prompt.
    - **3/4 perspective inputs for 3D:** Always generate 3/4 perspective views (never flat orthographic front views) before sending images to `banana-batch mesh`.
+   - **Clean geometry vs. separate 2D decals:** For any 3D prop with signboards, banners, lane markings, or painted icons (gates, ramps, signs), prompt the 3D concept for **COMPLETELY BLANK, text-free, icon-free surfaces** so TRELLIS.2 produces pristine geometry, and generate crisp flat front-facing **2D decal textures** separately via `banana-batch submit` (or mount 3D emblem props) in the game engine.
 
 2. **3D PBR Meshes (`banana-batch mesh` / `glb`):**
    - **Default engine:** `trellis2` (**Microsoft TRELLIS.2-4B**, `1024_cascade`, `decimation=100000`, `textureSize=2048`, `steps=12`, `seed=42`) on zero-idle GCP Cloud Run **`0.5× NVIDIA RTX PRO 6000` Blackwell** (`48 GB VRAM`, `trellis2-pro6000-job`, `$0/hr` idle).

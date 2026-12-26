@@ -340,6 +340,48 @@ class BananaBatchTests(unittest.TestCase):
             self.assertEqual(repacked["images"][0]["mimeType"], "image/jpeg")
             self.assertLess(len(out_glb), len(sample_glb))
 
+    def test_setup_switches_api_key_and_preserves_other_vars(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "alt.env"
+            env_file.write_text("# comment\nGEMINI_API_KEY=old-key\nCUSTOM_FLAG=keep-me\n", encoding="utf-8")
+
+            bb.main([
+                "--env-file", str(env_file),
+                "setup",
+                "--api-key", "new-key-123",
+                "--project", "fresh-gcp-proj",
+                "--bucket", "fresh-bucket",
+            ])
+
+            text = env_file.read_text(encoding="utf-8")
+            self.assertIn("GEMINI_API_KEY=new-key-123", text)
+            self.assertNotIn("old-key", text)
+            self.assertIn("CUSTOM_FLAG=keep-me", text)
+            self.assertIn("BANANA_GCP_PROJECT=fresh-gcp-proj", text)
+            self.assertIn("BANANA_GCP_BUCKET=fresh-bucket", text)
+
+    def test_setup_gcp_plan_and_dry_run_for_new_project(self) -> None:
+        plan = bb.build_setup_gcp_plan(
+            project="brand-new-proj",
+            region="us-central1",
+            ar_repo="my-3d-repo",
+            engine="trellis2",
+        )
+        self.assertEqual(plan["bucket"], "banana-batch-3d-brand-new-proj")
+        self.assertEqual(plan["job_name"], "trellis2-pro6000-job")
+        self.assertEqual(
+            plan["image_uri"],
+            "us-central1-docker.pkg.dev/brand-new-proj/my-3d-repo/trellis2-blackwell:latest",
+        )
+        deploy_step = plan["steps"][-1]
+        self.assertEqual(deploy_step["cmd"][:5], ["gcloud", "beta", "run", "jobs", "deploy"])
+        self.assertIn("--gpu=0.5", deploy_step["cmd"])
+        self.assertIn("--gpu-type=nvidia-rtx-pro-6000", deploy_step["cmd"])
+        self.assertIn("--set-env-vars=PYTORCH_CUDA_ALLOC_CONF=", deploy_step["cmd"])
+
+        # --dry-run succeeds offline without calling gcloud
+        bb.main(["setup-gcp", "--project", "brand-new-proj", "--dry-run"])
+
 
 if __name__ == "__main__":
     unittest.main()

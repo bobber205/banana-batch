@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import getpass
 import io
 import json
 import mimetypes
@@ -1533,10 +1534,399 @@ def cmd_credits(args: argparse.Namespace) -> None:
         raise SystemExit(1) from None
 
 
+def upsert_env_file(env_path: Path, updates: dict[str, str]) -> Path:
+    """Create or update key=value entries in a chmod-600 .env file without clobbering unrelated keys."""
+    env_path = env_path.expanduser().resolve()
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+
+    remaining = {k: v for k, v in updates.items() if v is not None}
+    out_lines: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in remaining:
+                out_lines.append(f"{key}={remaining.pop(key)}")
+                continue
+        out_lines.append(line)
+
+    if remaining:
+        if out_lines and out_lines[-1].strip():
+            out_lines.append("")
+        for key, val in remaining.items():
+            out_lines.append(f"{key}={val}")
+
+    env_path.write_text("\n".join(out_lines).rstrip("\n") + "\n", encoding="utf-8")
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
+    return env_path
+
+
+def cmd_setup(args: argparse.Namespace) -> None:
+    """Save or switch GEMINI_API_KEY and default GCP 3D server settings in ~/.config/banana-batch/.env (or --env-file)."""
+    env_path = Path(args.env_file).expanduser() if args.env_file else Path.home() / ".config" / "banana-batch" / ".env"
+    updates: dict[str, str] = {}
+
+    if args.api_key:
+        updates["GEMINI_API_KEY"] = args.api_key.strip()
+    if args.project:
+        updates["BANANA_GCP_PROJECT"] = args.project.strip()
+    if args.region:
+        updates["BANANA_GCP_REGION"] = args.region.strip()
+    if args.bucket:
+        updates["BANANA_GCP_BUCKET"] = args.bucket.strip()
+
+    if not updates:
+        entered = getpass.getpass("Enter GEMINI_API_KEY (input hidden, leave blank to skip): ").strip()
+        if entered:
+            updates["GEMINI_API_KEY"] = entered
+        proj = input("Default GCP project ID (leave blank to skip): ").strip()
+        if proj:
+            updates["BANANA_GCP_PROJECT"] = proj
+        bkt = input("Default GCS bucket name (leave blank to skip): ").strip()
+        if bkt:
+            updates["BANANA_GCP_BUCKET"] = bkt
+        reg = input(f"Default GCP region [{DEFAULT_GCP_REGION}] (leave blank to skip): ").strip()
+        if reg:
+            updates["BANANA_GCP_REGION"] = reg
+
+    if not updates:
+        print("No values changed.")
+        return
+
+    saved = upsert_env_file(env_path, updates)
+    masked_keys = [f"{k}=<set>" if "KEY" in k else f"{k}={v}" for k, v in updates.items()]
+    print(f"Saved config to {saved} (chmod 600): {', '.join(masked_keys)}")
+    print("Tip: Run `banana-batch credits` to verify the new key, or pass `--env-file <path>` to switch profiles anytime.")
+
+
+GCP_ENGINE_SETUP_SPECS: dict[str, dict] = {
+    "trellis2": {
+        "dir_name": "trellis2-job",
+        "image_name": "trellis2-blackwell",
+        "script_gcs_name": "run_job_v2.py",
+        "job_name": "trellis2-pro6000-job",
+        "gcloud_prefix": ["gcloud", "beta"],
+        "gpu_type": "nvidia-rtx-pro-6000",
+        "gpu_count": "0.5",
+        "cpu": "10",
+        "memory": "40Gi",
+        "timeout": "1200s",
+        "extra_env": "PYTORCH_CUDA_ALLOC_CONF=",
+        "requires_hf_login": True,
+        "hf_repos": [
+            {"repo_id": "microsoft/TRELLIS.2-4B", "ignore_patterns": ["*shape_enc_*", "*tex_enc_*"]},
+            {"repo_id": "microsoft/TRELLIS-image-large", "allow_patterns": ["*ss_dec_conv3d_16l8_fp16*"]},
+            {"repo_id": "ZhengPeng7/BiRefNet"},
+            {"repo_id": "facebook/dinov3-vitl16-pretrain-lvd1689m"},
+        ],
+    },
+    "hunyuan3d": {
+        "dir_name": "hunyuan3d-job",
+        "image_name": "hunyuan3d-21-blackwell",
+        "script_gcs_name": "run_job_hunyuan.py",
+        "job_name": "hunyuan3d-pro6000-job",
+        "gcloud_prefix": ["gcloud", "beta"],
+        "gpu_type": "nvidia-rtx-pro-6000",
+        "gpu_count": "0.5",
+        "cpu": "10",
+        "memory": "40Gi",
+        "timeout": "1200s",
+        "extra_env": "PYTORCH_CUDA_ALLOC_CONF=",
+        "requires_hf_login": False,
+        "hf_repos": [
+            {"repo_id": "tencent/Hunyuan3D-2.1"},
+            {"repo_id": "facebook/dinov2-giant", "ignore_patterns": ["pytorch_model.bin"]},
+        ],
+    },
+    "trellis1": {
+        "dir_name": "trellis-job",
+        "image_name": "trellis-l4",
+        "script_gcs_name": "run_job.py",
+        "job_name": "trellis-l4-job",
+        "gcloud_prefix": ["gcloud"],
+        "gpu_type": "nvidia-l4",
+        "gpu_count": "1",
+        "cpu": "4",
+        "memory": "16Gi",
+        "timeout": "900s",
+        "extra_env": "",
+        "requires_hf_login": False,
+        "hf_repos": [
+            {"repo_id": "microsoft/TRELLIS-image-large"},
+        ],
+    },
+}
+
+
+def build_setup_gcp_plan(
+    project: str,
+    region: str = DEFAULT_GCP_REGION,
+    bucket: str | None = None,
+    ar_repo: str = "banana-batch-3d",
+    engine: str = DEFAULT_MESH_ENGINE,
+    repo_root: Path | None = None,
+    skip_weights: bool = False,
+    skip_build: bool = False,
+) -> dict:
+    """Build the ordered, idempotent provisioning plan to recreate the zero-idle 3D GPU stack on any GCP project."""
+    if engine not in GCP_ENGINE_SETUP_SPECS:
+        raise ValueError(f"Unsupported engine '{engine}'. Choose from: {', '.join(GCP_ENGINE_SETUP_SPECS)}")
+    spec = GCP_ENGINE_SETUP_SPECS[engine]
+    root = (repo_root or Path(__file__).resolve().parent).resolve()
+    gcp_dir = root / "gcp" / spec["dir_name"]
+    resolved_bucket = bucket or f"banana-batch-3d-{project}"
+    image_uri = f"{region}-docker.pkg.dev/{project}/{ar_repo}/{spec['image_name']}:latest"
+    script_src = gcp_dir / "run_job.py"
+    script_dst = f"gs://{resolved_bucket}/scripts/{spec['script_gcs_name']}"
+
+    steps: list[dict] = [
+        {
+            "name": "Enable GCP APIs",
+            "cmd": [
+                "gcloud", "services", "enable",
+                "run.googleapis.com",
+                "cloudbuild.googleapis.com",
+                "artifactregistry.googleapis.com",
+                "storage.googleapis.com",
+                f"--project={project}",
+                "--quiet",
+            ],
+        },
+        {
+            "name": f"Ensure Artifact Registry repo '{ar_repo}' ({region})",
+            "check_cmd": [
+                "gcloud", "artifacts", "repositories", "describe", ar_repo,
+                f"--location={region}", f"--project={project}", "--quiet",
+            ],
+            "cmd": [
+                "gcloud", "artifacts", "repositories", "create", ar_repo,
+                "--repository-format=docker",
+                f"--location={region}",
+                f"--project={project}",
+                "--description=banana-batch reusable 3D GPU containers",
+                "--quiet",
+            ],
+        },
+        {
+            "name": f"Ensure GCS bucket gs://{resolved_bucket}",
+            "check_cmd": ["gcloud", "storage", "buckets", "describe", f"gs://{resolved_bucket}", f"--project={project}", "--quiet"],
+            "cmd": [
+                "gcloud", "storage", "buckets", "create", f"gs://{resolved_bucket}",
+                f"--project={project}",
+                f"--location={region}",
+                "--uniform-bucket-level-access",
+                "--quiet",
+            ],
+        },
+        {
+            "name": f"Upload hot-patchable runner script -> {script_dst}",
+            "cmd": ["gcloud", "storage", "cp", str(script_src), script_dst, "--quiet"],
+        },
+    ]
+
+    if not skip_weights:
+        steps.append(
+            {
+                "name": f"Cache Hugging Face weights to gs://{resolved_bucket}/cache/hf/hub/",
+                "kind": "seed_weights",
+                "repos": spec["hf_repos"],
+                "bucket": resolved_bucket,
+                "requires_hf_login": spec["requires_hf_login"],
+            }
+        )
+
+    if not skip_build:
+        steps.append(
+            {
+                "name": f"Build & push {image_uri} on Cloud Build (E2_HIGHCPU_8)",
+                "cwd": str(gcp_dir),
+                "cmd": [
+                    "gcloud", "builds", "submit",
+                    "--config=cloudbuild.yaml",
+                    f"--project={project}",
+                    f"--region={region}",
+                    f"--substitutions=_REGION={region},_AR_REPO={ar_repo}",
+                    "--quiet",
+                    ".",
+                ],
+            }
+        )
+
+    deploy_cmd = [
+        *spec["gcloud_prefix"], "run", "jobs", "deploy", spec["job_name"],
+        f"--project={project}",
+        f"--region={region}",
+        f"--image={image_uri}",
+        "--command=/bin/sh",
+        f"--args=-c,exec python /mnt/gcs/scripts/{spec['script_gcs_name']}",
+        f"--gpu={spec['gpu_count']}",
+        f"--gpu-type={spec['gpu_type']}",
+        "--no-gpu-zonal-redundancy",
+        f"--cpu={spec['cpu']}",
+        f"--memory={spec['memory']}",
+        "--max-retries=0",
+        f"--task-timeout={spec['timeout']}",
+        f"--add-volume=name=gcs,type=cloud-storage,bucket={resolved_bucket}",
+        "--add-volume-mount=volume=gcs,mount-path=/mnt/gcs",
+        "--quiet",
+    ]
+    if spec["extra_env"]:
+        deploy_cmd.append(f"--set-env-vars={spec['extra_env']}")
+
+    steps.append(
+        {
+            "name": f"Deploy zero-idle Cloud Run GPU job '{spec['job_name']}' ($0/hr idle)",
+            "cmd": deploy_cmd,
+        }
+    )
+
+    return {
+        "engine": engine,
+        "project": project,
+        "region": region,
+        "bucket": resolved_bucket,
+        "ar_repo": ar_repo,
+        "job_name": spec["job_name"],
+        "image_uri": image_uri,
+        "steps": steps,
+    }
+
+
+def _seed_hf_weights_to_gcs(repos: list[dict], bucket: str, requires_hf_login: bool) -> None:
+    if requires_hf_login:
+        chk = subprocess.run(["uvx", "--from", "huggingface_hub", "hf", "auth", "whoami"], capture_output=True, text=True)
+        if chk.returncode != 0:
+            raise SystemExit(
+                "TRELLIS.2 requires one-time Hugging Face approval for Meta DINOv3:\n"
+                "  1. Request access at https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m\n"
+                "  2. Run: uvx --from huggingface_hub hf auth login\n"
+                "  3. Re-run `banana-batch setup-gcp ...` (weights will cache offline in GCS forever!)"
+            )
+
+    seed_code = """
+import json, shutil, subprocess, sys
+from pathlib import Path
+from huggingface_hub import snapshot_download
+
+repos = json.loads(sys.argv[1])
+bucket = sys.argv[2]
+cache = Path('/tmp/banana_hf_seed')
+stage = Path('/tmp/banana_hf_stage')
+if stage.exists():
+    shutil.rmtree(stage)
+
+for spec in repos:
+    repo_id = spec['repo_id']
+    print(f'[seed] Downloading {repo_id}...', flush=True)
+    kwargs = {'repo_id': repo_id, 'cache_dir': str(cache / 'hub')}
+    if spec.get('allow_patterns'):
+        kwargs['allow_patterns'] = spec['allow_patterns']
+    if spec.get('ignore_patterns'):
+        kwargs['ignore_patterns'] = spec['ignore_patterns']
+    snap = Path(snapshot_download(**kwargs))
+    repo_dir = snap.parent.parent
+    dest = stage / repo_dir.name
+    shutil.copytree(repo_dir / 'refs', dest / 'refs', dirs_exist_ok=True)
+    shutil.copytree(repo_dir / 'snapshots', dest / 'snapshots', symlinks=False, dirs_exist_ok=True)
+    print(f'[seed] Uploading {repo_dir.name} -> gs://{bucket}/cache/hf/hub/...', flush=True)
+    subprocess.run(['gcloud', 'storage', 'cp', '-r', str(dest), f'gs://{bucket}/cache/hf/hub/', '--quiet'], check=True)
+    shutil.rmtree(dest, ignore_errors=True)
+    shutil.rmtree(repo_dir, ignore_errors=True)
+shutil.rmtree(stage, ignore_errors=True)
+shutil.rmtree(cache, ignore_errors=True)
+print('[seed] All weights cached cleanly in GCS!', flush=True)
+"""
+    subprocess.run(
+        ["uv", "run", "--with", "huggingface_hub", "python", "-c", seed_code, json.dumps(repos), bucket],
+        check=True,
+    )
+
+
+def cmd_setup_gcp(args: argparse.Namespace) -> None:
+    """Recreate the entire zero-idle GCP Cloud Run 3D server (APIs, AR, GCS, weights, Docker build, Job, .env) on any GCP project."""
+    engine = args.engine or DEFAULT_MESH_ENGINE
+    plan = build_setup_gcp_plan(
+        project=args.project,
+        region=args.region or DEFAULT_GCP_REGION,
+        bucket=args.bucket,
+        ar_repo=args.ar_repo or "banana-batch-3d",
+        engine=engine,
+        skip_weights=args.skip_weights,
+        skip_build=args.skip_build,
+    )
+
+    print(f"=== banana-batch setup-gcp ({engine}) ===")
+    print(f"  Project : {plan['project']}")
+    print(f"  Region  : {plan['region']}")
+    print(f"  Bucket  : gs://{plan['bucket']}")
+    print(f"  Image   : {plan['image_uri']}")
+    print(f"  Job     : {plan['job_name']} ($0/hr idle)")
+
+    if args.dry_run:
+        print("\n[dry-run] Planned steps:")
+        for idx, step in enumerate(plan["steps"], start=1):
+            print(f"  {idx}. {step['name']}")
+            if step.get("cmd"):
+                print(f"     $ {' '.join(step['cmd'])}")
+            elif step.get("kind") == "seed_weights":
+                names = ", ".join(r["repo_id"] for r in step["repos"])
+                print(f"     (uv run huggingface_hub -> gs://{step['bucket']}/cache/hf/hub/: {names})")
+        env_path = Path(args.env_file).expanduser() if args.env_file else Path.home() / ".config" / "banana-batch" / ".env"
+        print(f"  {len(plan['steps']) + 1}. Save BANANA_GCP_PROJECT / REGION / BUCKET to {env_path}")
+        return
+
+    for idx, step in enumerate(plan["steps"], start=1):
+        print(f"\n[{idx}/{len(plan['steps'])}] {step['name']}...")
+        if step.get("kind") == "seed_weights":
+            _seed_hf_weights_to_gcs(step["repos"], step["bucket"], step["requires_hf_login"])
+            continue
+        if step.get("check_cmd"):
+            chk = subprocess.run(step["check_cmd"], capture_output=True)
+            if chk.returncode == 0:
+                print("  Already exists — skipping.")
+                continue
+        subprocess.run(step["cmd"], cwd=step.get("cwd"), check=True)
+
+    env_path = Path(args.env_file).expanduser() if args.env_file else Path.home() / ".config" / "banana-batch" / ".env"
+    updates = {
+        "BANANA_GCP_PROJECT": plan["project"],
+        "BANANA_GCP_REGION": plan["region"],
+        "BANANA_GCP_BUCKET": plan["bucket"],
+    }
+    if args.api_key:
+        updates["GEMINI_API_KEY"] = args.api_key.strip()
+    saved = upsert_env_file(env_path, updates)
+    print(f"\nDONE! Saved defaults to {saved}. You can now run `banana-batch mesh <meshes.json> --preview` from any project!")
+    print("Tip: Add a $10 safety budget alert in GCP Billing (Billing -> Budgets & alerts) so GPU usage never surprises you.")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="banana-batch", description="Nano Banana 3 Batch API & sprite pipeline CLI")
     parser.add_argument("--env-file", help="Path to .env file containing GEMINI_API_KEY")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_st_cfg = sub.add_parser("setup", aliases=["configure"], help="Save or switch GEMINI_API_KEY and GCP defaults in ~/.config/banana-batch/.env (or --env-file)")
+    p_st_cfg.add_argument("--api-key", help="Gemini API key to save (or omit to prompt securely)")
+    p_st_cfg.add_argument("--project", help="Default GCP project ID")
+    p_st_cfg.add_argument("--region", help=f"Default GCP region (e.g. {DEFAULT_GCP_REGION})")
+    p_st_cfg.add_argument("--bucket", help="Default GCS bucket name")
+    p_st_cfg.set_defaults(func=cmd_setup)
+
+    p_sg = sub.add_parser("setup-gcp", help="Recreate the entire zero-idle GCP Cloud Run 3D server (APIs, AR, GCS, weights, build, job, .env) on any GCP project")
+    p_sg.add_argument("--project", required=True, help="Target GCP project ID")
+    p_sg.add_argument("--region", default=DEFAULT_GCP_REGION, help=f"GCP region (default: {DEFAULT_GCP_REGION})")
+    p_sg.add_argument("--bucket", help="GCS bucket name (default: banana-batch-3d-<project>)")
+    p_sg.add_argument("--ar-repo", default="banana-batch-3d", help="Artifact Registry Docker repo name (default: banana-batch-3d)")
+    p_sg.add_argument("--engine", choices=list(GCP_ENGINE_SETUP_SPECS), default=DEFAULT_MESH_ENGINE, help=f"3D engine to deploy (default: {DEFAULT_MESH_ENGINE})")
+    p_sg.add_argument("--api-key", help="Optional GEMINI_API_KEY to save alongside the new GCP config")
+    p_sg.add_argument("--skip-weights", action="store_true", help="Skip downloading/uploading HF model weights to GCS")
+    p_sg.add_argument("--skip-build", action="store_true", help="Skip Cloud Build Docker image build")
+    p_sg.add_argument("--dry-run", action="store_true", help="Print every exact step & gcloud command without executing")
+    p_sg.set_defaults(func=cmd_setup_gcp)
 
     p_cr = sub.add_parser("credits", aliases=["check"], help="Zero-cost check for API key, model access, and active credits")
     p_cr.add_argument("--model", default=DEFAULT_MODEL, help=f"Model to verify (default: {DEFAULT_MODEL})")

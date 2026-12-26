@@ -8,17 +8,36 @@ Reusable **Gemini Media CLI** for personal projects (games, macOS apps, web proj
 - **Voice & Announcer Lines (`gemini-2.5-flash-preview-tts` / `gemini-3.8-flash-tts`):** Single-speaker and multi-speaker dialogue/callouts with automatic raw `audio/L16` PCM → playable `.wav` wrapping (`tts`).
 - **Zero SDK dependencies:** pure Python 3 stdlib + `Pillow` (for local WebP sprite export).
 
-## Setup
+## Setup & Switching API Keys / Recreating on a New GCP Account
 
 ```sh
 chmod +x banana_batch.py
 ln -sf "$PWD/banana_batch.py" ~/.local/bin/banana-batch
 
-# Store your Gemini API key once (never committed)
-mkdir -p ~/.config/banana-batch
-echo 'GEMINI_API_KEY=your-key-here' > ~/.config/banana-batch/.env
-chmod 600 ~/.config/banana-batch/.env
+# 1. Save or switch your GEMINI_API_KEY (and optional GCP defaults) cleanly with chmod 600:
+banana-batch setup --api-key "YOUR_NEW_GEMINI_API_KEY"
+banana-batch credits   # $0.00 preflight check
+
+# Tip: Maintain multiple API keys / accounts via --env-file profiles!
+banana-batch --env-file ~/.config/banana-batch/other-account.env setup --api-key "OTHER_KEY"
+banana-batch --env-file ~/.config/banana-batch/other-account.env submit assets.json
 ```
+
+### Recreate the Entire Zero-Idle Blackwell 3D Server on Any New GCP Project (1 Command)
+
+If you ever move to a new Google account, new GCP project, or fresh Mac, `banana-batch setup-gcp` recreates the entire 3D infrastructure automatically (enables APIs, creates Artifact Registry + GCS bucket, uploads the hot-patchable runner script, caches HF weights offline in GCS, builds the Blackwell Docker image on Cloud Build, deploys the `$0/hr` idle Cloud Run `0.5× RTX PRO 6000` job, and saves your defaults into `.env`):
+
+```sh
+# Preview every exact command first (offline, $0):
+banana-batch setup-gcp --project YOUR_NEW_GCP_PROJECT --dry-run
+
+# Recreate everything (default engine: trellis2 Blackwell; also supports --engine hunyuan3d | trellis1):
+gcloud auth login
+uvx --from huggingface_hub hf auth login   # one-time for Meta DINOv3 (trellis2 only)
+banana-batch setup-gcp --project YOUR_NEW_GCP_PROJECT --api-key "YOUR_NEW_GEMINI_API_KEY"
+```
+
+*(Optional flags: `--bucket <name>`, `--ar-repo <name>`, `--skip-weights`, `--skip-build`, `--env-file <profile.env>`.)*
 
 ### Billing & Prepay Gotchas
 

@@ -503,6 +503,7 @@ class BananaBatchTests(unittest.TestCase):
                         "--symmetry",
                         "--tex-size",
                         "1024",
+                        "--no-qa",
                     ])
                     self.assertTrue(dst.is_file())
                     self.assertEqual(m_run.call_count, 1)

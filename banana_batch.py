@@ -1577,17 +1577,21 @@ def cmd_retopo(args: argparse.Namespace) -> None:
             previews = render_blender_preview(dst, preview_dir)
             if previews:
                 print(f"    Blender 4-angle + face-zoom previews saved in {preview_dir}")
-        if getattr(args, "qa", False):
+        if getattr(args, "qa", True) and not getattr(args, "no_qa", False):
             if src == dst:
-                print("WARN: --qa skipped with --in-place (no separate high-poly reference kept).")
+                print("WARN: OpenCV QA skipped with --in-place (no separate high-poly reference kept).")
             else:
-                qa_out = dst.parent / "qa" / f"{dst.stem}_qa.png"
-                qa_res = run_qa_3d(src, dst, qa_out, holdout=True)
-                print(
-                    f"    QA  [{qa_res['verdict']}] meanIoU={qa_res['mean_iou']:.4f} "
-                    f"minIoU={qa_res['min_iou']:.4f} meanDiff={qa_res['mean_diff']:.1f} "
-                    f"maxDefect={qa_res['max_defect_pct']:.2f}% -> {qa_out}"
-                )
+                try:
+                    _import_cv2()
+                    qa_out = dst.parent / "qa" / f"{dst.stem}_qa.png"
+                    qa_res = run_qa_3d(src, dst, qa_out, holdout=True)
+                    print(
+                        f"    QA  [{qa_res['verdict']}] meanIoU={qa_res['mean_iou']:.4f} "
+                        f"minIoU={qa_res['min_iou']:.4f} meanDiff={qa_res['mean_diff']:.1f} "
+                        f"maxDefect={qa_res['max_defect_pct']:.2f}% -> {qa_out}"
+                    )
+                except SystemExit:
+                    print("WARN: OpenCV not installed; skipping automatic QA (install opencv-python-headless numpy or pass --no-qa).")
 
 
 QA_STANDARD_VIEWS: list[tuple[str, float, float]] = [
@@ -2287,6 +2291,18 @@ def cmd_mesh(args: argparse.Namespace) -> None:
                 f"({stats['mode']} {stats['high_tris']} -> {stats['low_tris']} tris, "
                 f"{stats['before_bytes'] / (1024 * 1024):.2f} MB -> {stats['after_bytes'] / (1024 * 1024):.2f} MB PBR baked)"
             )
+            if not getattr(args, "no_qa", False):
+                try:
+                    _import_cv2()
+                    qa_out = out_dir / "qa" / f"{name}_qa.png"
+                    qa_res = run_qa_3d(raw_glb, dest_glb, qa_out, holdout=True)
+                    print(
+                        f"    QA  [{qa_res['verdict']}] meanIoU={qa_res['mean_iou']:.4f} "
+                        f"minIoU={qa_res['min_iou']:.4f} meanDiff={qa_res['mean_diff']:.1f} "
+                        f"maxDefect={qa_res['max_defect_pct']:.2f}% -> {qa_out}"
+                    )
+                except SystemExit:
+                    print("WARN: OpenCV not installed; skipping automatic QA.")
         elif jpeg_pack:
             before_b, after_b = repack_glb_jpeg(dest_glb, quality=jpeg_quality)
             if after_b < before_b:
@@ -3149,6 +3165,7 @@ def main(argv: list[str] | None = None) -> None:
     p_me.add_argument("--retopo-faces", type=int, help="Target quad faces for --retopo (default: 3500 or manifest retopoFaces)")
     p_me.add_argument("--retopo-tex", type=int, help="Baked PBR texture size for --retopo (default: 1024 or manifest retopoTexSize)")
     p_me.add_argument("--retopo-symmetry", action="store_true", help="Enable X-axis QuadriFlow symmetry during --retopo (recommended for characters)")
+    p_me.add_argument("--no-qa", action="store_true", help="Skip automatic OpenCV visual QA after --retopo")
     p_me.set_defaults(func=cmd_mesh)
 
     p_rt = sub.add_parser("retopo", help="Local Blender QuadriFlow quad retopo + Cycles High-to-Low Albedo/Normal/Roughness/AO PBR bake ($0)")
@@ -3164,7 +3181,8 @@ def main(argv: list[str] | None = None) -> None:
     p_rt.add_argument("--jpeg-quality", type=int, default=88, help="Exported glTF JPEG texture quality (default: 88)")
     p_rt.add_argument("--no-jpeg", action="store_true", help="Export PNG textures instead of JPEG-packed glTF")
     p_rt.add_argument("--preview", action="store_true", help="Render 4-angle + 2x face-zoom PNG previews of each baked .glb")
-    p_rt.add_argument("--qa", action="store_true", help="Auto-run OpenCV visual QA (Silhouette IoU + Diff Heatmap + Holdout views) against high-poly source")
+    p_rt.add_argument("--qa", action="store_true", default=True, help="Run OpenCV visual QA against high-poly source (enabled by default)")
+    p_rt.add_argument("--no-qa", action="store_true", help="Skip automatic OpenCV visual QA")
     p_rt.set_defaults(func=cmd_retopo)
 
     p_qa = sub.add_parser("qa", help="OpenCV visual QA ruler: 4-angle Silhouette IoU, Diff Heatmap, Auto-Crop Defect Zoom, and Holdout checks")

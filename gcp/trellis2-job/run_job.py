@@ -228,8 +228,9 @@ def main() -> int:
     # while 1536_cascade's CuMesh decode needs low_vram=True so multi-model batches never OOM!
     needs_1536 = any(s["pipeline_type"] == "1536_cascade" for s in specs)
     pipeline.low_vram = vram_gb < 36.0 or (needs_1536 and vram_gb < 64.0)
-    if not pipeline.low_vram:
-        pipeline.cuda()
+    # Always call pipeline.cuda() — when low_vram=True, TRELLIS.2 keeps big models on CPU
+    # and swaps them per-stage while ensuring image_cond_model / rembg_model match CUDA tensors.
+    pipeline.cuda()
     print(
         f"[TRELLIS.2] Pipeline loaded in {time.monotonic() - t_load0:.1f}s "
         f"(low_vram={pipeline.low_vram})",

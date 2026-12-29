@@ -1674,12 +1674,17 @@ def setup_studio(use_alt_light=False):
     return scene, cam
 
 def compute_bounds():
-    meshes = [o for o in bpy.context.scene.objects if o.type == 'MESH']
+    bpy.context.view_layer.update()
+    meshes = [
+        o for o in bpy.context.scene.objects
+        if o.type == 'MESH' and not o.hide_render and o.visible_get()
+        and not o.name.startswith('Icosphere')
+    ]
     mins = Vector((1e9, 1e9, 1e9))
     maxs = Vector((-1e9, -1e9, -1e9))
     for obj in meshes:
-        for c in obj.bound_box:
-            w = obj.matrix_world @ Vector(c)
+        for v in obj.data.vertices:
+            w = obj.matrix_world @ v.co
             mins.x, mins.y, mins.z = min(mins.x, w.x), min(mins.y, w.y), min(mins.z, w.z)
             maxs.x, maxs.y, maxs.z = max(maxs.x, w.x), max(maxs.y, w.y), max(maxs.z, w.z)
     center = (mins + maxs) * 0.5

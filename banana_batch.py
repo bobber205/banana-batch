@@ -1613,6 +1613,7 @@ def build_qa_render_script(
     *,
     views: list[tuple[str, float, float]],
     res: int = 384,
+    normalize: bool = False,
 ) -> str:
     """Build a headless Blender script rendering ref (optional) and candidate from identical locked cameras with alpha."""
     return f"""
@@ -1624,6 +1625,7 @@ cand_path = {str(cand_glb)!r}
 out_dir = {str(out_dir)!r}
 views = {views!r}
 res = {int(res)}
+normalize = {bool(normalize)!r}
 
 os.makedirs(out_dir, exist_ok=True)
 
@@ -1688,7 +1690,7 @@ def compute_bounds():
 def render_model(glb_path, prefix, locked_bounds=None):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=glb_path)
-    bounds = locked_bounds if locked_bounds is not None else compute_bounds()
+    bounds = compute_bounds() if (normalize or locked_bounds is None) else locked_bounds
     center, radius = bounds
     dist = radius * 3.1
     # Standard views
@@ -1858,6 +1860,7 @@ def run_qa_3d(
     min_iou_pass: float = 0.94,
     max_defect_pass: float = 3.5,
     holdout: bool = False,
+    normalize: bool = False,
     angle_2d: str = "front34",
     blender_bin: str | None = None,
 ) -> dict:
@@ -1892,6 +1895,7 @@ def run_qa_3d(
             tmp_dir,
             views=views,
             res=res,
+            normalize=normalize,
         )
         subprocess.run([blender, "--background", "--python-expr", script], capture_output=True, text=True, check=True)
 
@@ -2031,6 +2035,7 @@ def cmd_qa(args: argparse.Namespace) -> None:
         min_iou_pass=args.min_iou,
         max_defect_pass=args.max_defect,
         holdout=args.holdout,
+        normalize=args.normalize,
         angle_2d=args.angle,
     )
     print(f"=== banana-batch qa [{res['verdict']}] : {cand_p.name} ===")
@@ -3194,6 +3199,7 @@ def main(argv: list[str] | None = None) -> None:
     p_qa.add_argument("--min-iou", type=float, default=0.94, help="Minimum Silhouette IoU for PASS (default: 0.94)")
     p_qa.add_argument("--max-defect", type=float, default=3.5, help="Maximum defect area %% for PASS (default: 3.5)")
     p_qa.add_argument("--holdout", action="store_true", help="Also evaluate 2 holdout camera angles under alternate lighting (prevents overfitting)")
+    p_qa.add_argument("--normalize", action="store_true", help="Frame each model independently to its own bbox (useful when comparing scaled/grounded rigged GLBs vs raw sculpts)")
     p_qa.add_argument("--angle", choices=["front", "front34", "side", "back"], default="front34", help="Camera angle when reference is a 2D image (default: front34)")
     p_qa.add_argument("--strict", action="store_true", help="Exit non-zero if verdict is FAIL")
     p_qa.set_defaults(func=cmd_qa)

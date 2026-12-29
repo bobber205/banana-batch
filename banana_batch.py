@@ -1362,9 +1362,9 @@ scene.render.engine = "CYCLES"
 scene.cycles.device = "CPU"
 scene.cycles.samples = samples
 scene.render.bake.use_selected_to_active = True
-scene.render.bake.cage_extrusion = max(0.015, max_dim * 0.035)
-scene.render.bake.max_ray_distance = max(0.05, max_dim * 0.09)
-scene.render.bake.margin = 6
+scene.render.bake.cage_extrusion = max(0.012, max_dim * 0.02)
+scene.render.bake.max_ray_distance = max(0.04, max_dim * 0.06)
+scene.render.bake.margin = 12
 
 img_col = bpy.data.images.new(f"{{stem}}_Col", width=tex_size, height=tex_size)
 img_norm = bpy.data.images.new(f"{{stem}}_Norm", width=tex_size, height=tex_size)

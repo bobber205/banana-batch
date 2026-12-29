@@ -1245,8 +1245,342 @@ def repack_glb_jpeg(src_path: Path, dst_path: Path | None = None, quality: int =
     return before, len(out)
 
 
+def find_blender_binary() -> str | None:
+    return shutil.which("blender") or (
+        "/Applications/Blender.app/Contents/MacOS/Blender"
+        if Path("/Applications/Blender.app/Contents/MacOS/Blender").is_file()
+        else None
+    )
+
+
+def build_retopo_bake_script(
+    src_glb: Path,
+    dst_glb: Path,
+    *,
+    target_faces: int = 3500,
+    tex_size: int = 1024,
+    symmetry: bool = False,
+    ao_strength: float = 0.22,
+    normal_strength: float = 0.85,
+    samples: int = 8,
+    jpeg_quality: int = 88,
+    no_jpeg: bool = False,
+) -> str:
+    """Build a self-contained headless Blender script for Stage 2+3 QuadriFlow retopo + Cycles High-to-Low PBR bake."""
+    export_fmt = "AUTO" if no_jpeg else "JPEG"
+    return f"""
+import json, math, os, bpy
+from mathutils import Vector
+
+src = {str(src_glb)!r}
+dst = {str(dst_glb)!r}
+target_faces = {int(target_faces)}
+tex_size = {int(tex_size)}
+use_symmetry = {bool(symmetry)!r}
+ao_strength = {float(ao_strength)}
+normal_strength = {float(normal_strength)}
+samples = {int(samples)}
+export_fmt = {export_fmt!r}
+jpeg_quality = {int(jpeg_quality)}
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=src)
+
+meshes = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+if not meshes:
+    raise RuntimeError(f"No mesh objects found in {{src}}")
+
+bpy.ops.object.select_all(action="DESELECT")
+for m in meshes:
+    m.select_set(True)
+bpy.context.view_layer.objects.active = meshes[0]
+if len(meshes) > 1:
+    bpy.ops.object.join()
+high_obj = bpy.context.active_object
+stem = os.path.splitext(os.path.basename(dst))[0]
+high_obj.name = f"{{stem}}_HighPoly"
+bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+high_tris = sum(len(p.vertices) - 2 for p in high_obj.data.polygons)
+
+corners = [high_obj.matrix_world @ Vector(c) for c in high_obj.bound_box]
+xs = [c.x for c in corners]
+ys = [c.y for c in corners]
+zs = [c.z for c in corners]
+max_dim = max(max(xs) - min(xs), max(ys) - min(ys), max(zs) - min(zs), 0.1)
+
+low_obj = high_obj.copy()
+low_obj.data = high_obj.data.copy()
+low_obj.name = stem
+bpy.context.collection.objects.link(low_obj)
+
+bpy.ops.object.select_all(action="DESELECT")
+low_obj.select_set(True)
+bpy.context.view_layer.objects.active = low_obj
+
+retopo_mode = "quadriflow"
+try:
+    low_obj.data.remesh_voxel_size = max(0.008, max_dim / 96.0)
+    bpy.ops.object.voxel_remesh()
+    bpy.ops.object.quadriflow_remesh(
+        use_mesh_symmetry=use_symmetry,
+        use_preserve_sharp=True,
+        use_preserve_boundary=True,
+        preserve_attributes=False,
+        smooth_normals=True,
+        mode="FACES",
+        target_faces=target_faces,
+    )
+    cur_tris = sum(len(p.vertices) - 2 for p in low_obj.data.polygons)
+    if cur_tris < 80 or cur_tris > target_faces * 4:
+        raise RuntimeError(f"quadriflow unexpected tris={{cur_tris}}")
+except Exception:
+    retopo_mode = "decimate-fallback"
+    bpy.data.objects.remove(low_obj, do_unlink=True)
+    low_obj = high_obj.copy()
+    low_obj.data = high_obj.data.copy()
+    low_obj.name = stem
+    bpy.context.collection.objects.link(low_obj)
+    bpy.ops.object.select_all(action="DESELECT")
+    low_obj.select_set(True)
+    bpy.context.view_layer.objects.active = low_obj
+    mod = low_obj.modifiers.new("Decimate", "DECIMATE")
+    mod.ratio = min(0.95, max(0.02, (target_faces * 2.0) / max(1, high_tris)))
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+
+bpy.ops.object.shade_smooth()
+
+while len(low_obj.data.uv_layers):
+    low_obj.data.uv_layers.remove(low_obj.data.uv_layers[0])
+low_obj.data.uv_layers.new(name="UVMap")
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=0.015)
+bpy.ops.object.mode_set(mode="OBJECT")
+
+scene = bpy.context.scene
+scene.render.engine = "CYCLES"
+scene.cycles.device = "CPU"
+scene.cycles.samples = samples
+scene.render.bake.use_selected_to_active = True
+scene.render.bake.cage_extrusion = max(0.015, max_dim * 0.035)
+scene.render.bake.max_ray_distance = max(0.05, max_dim * 0.09)
+scene.render.bake.margin = 6
+
+img_col = bpy.data.images.new(f"{{stem}}_Col", width=tex_size, height=tex_size)
+img_norm = bpy.data.images.new(f"{{stem}}_Norm", width=tex_size, height=tex_size)
+img_norm.colorspace_settings.name = "Non-Color"
+img_rough = bpy.data.images.new(f"{{stem}}_Rough", width=tex_size, height=tex_size)
+img_rough.colorspace_settings.name = "Non-Color"
+img_ao = bpy.data.images.new(f"{{stem}}_AO", width=tex_size, height=tex_size)
+img_ao.colorspace_settings.name = "Non-Color"
+
+pbr = bpy.data.materials.new(f"{{stem}}_PBR")
+pbr.use_nodes = True
+nt = pbr.node_tree
+nt.nodes.clear()
+out = nt.nodes.new("ShaderNodeOutputMaterial")
+bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+bsdf.inputs["Metallic"].default_value = 0.02
+
+bake_target = nt.nodes.new("ShaderNodeTexImage")
+bake_target.image = img_col
+nt.nodes.active = bake_target
+nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+low_obj.data.materials.clear()
+low_obj.data.materials.append(pbr)
+
+# Zero out Metallic on high-poly source materials before DIFFUSE bake so
+# Metallic=1.0 exports (e.g. Hunyuan3D / TripoSR) never bake pure black.
+for mat in high_obj.data.materials:
+    if mat and mat.use_nodes:
+        for node in mat.node_tree.nodes:
+            if node.type == "BSDF_PRINCIPLED":
+                m_in = node.inputs.get("Metallic")
+                if m_in:
+                    for lk in list(m_in.links):
+                        mat.node_tree.links.remove(lk)
+                    m_in.default_value = 0.0
+
+bpy.ops.object.select_all(action="DESELECT")
+high_obj.select_set(True)
+low_obj.select_set(True)
+bpy.context.view_layer.objects.active = low_obj
+
+bpy.ops.object.bake(type="DIFFUSE", pass_filter={{"COLOR"}})
+bake_target.image = img_norm
+bpy.ops.object.bake(type="NORMAL")
+bake_target.image = img_rough
+bpy.ops.object.bake(type="ROUGHNESS")
+if ao_strength > 0.0:
+    bake_target.image = img_ao
+    bpy.ops.object.bake(type="AO")
+
+nt.nodes.remove(bake_target)
+n_col = nt.nodes.new("ShaderNodeTexImage")
+n_col.image = img_col
+if ao_strength > 0.0:
+    n_ao = nt.nodes.new("ShaderNodeTexImage")
+    n_ao.image = img_ao
+    mix_ao = nt.nodes.new("ShaderNodeMix")
+    mix_ao.data_type = "RGBA"
+    mix_ao.blend_type = "MULTIPLY"
+    mix_ao.inputs["Factor"].default_value = ao_strength
+    nt.links.new(n_col.outputs["Color"], mix_ao.inputs["A"])
+    nt.links.new(n_ao.outputs["Color"], mix_ao.inputs["B"])
+    nt.links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
+else:
+    nt.links.new(n_col.outputs["Color"], bsdf.inputs["Base Color"])
+
+n_rough = nt.nodes.new("ShaderNodeTexImage")
+n_rough.image = img_rough
+nt.links.new(n_rough.outputs["Color"], bsdf.inputs["Roughness"])
+
+n_norm = nt.nodes.new("ShaderNodeTexImage")
+n_norm.image = img_norm
+nmap = nt.nodes.new("ShaderNodeNormalMap")
+nmap.inputs["Strength"].default_value = normal_strength
+nt.links.new(n_norm.outputs["Color"], nmap.inputs["Color"])
+nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+bpy.data.objects.remove(high_obj, do_unlink=True)
+bpy.ops.object.select_all(action="DESELECT")
+low_obj.select_set(True)
+bpy.context.view_layer.objects.active = low_obj
+
+os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+bpy.ops.export_scene.gltf(
+    filepath=dst,
+    export_format="GLB",
+    use_selection=True,
+    export_image_format=export_fmt,
+    export_jpeg_quality=jpeg_quality,
+)
+low_tris = sum(len(p.vertices) - 2 for p in low_obj.data.polygons)
+print("BANANA_RETOPO_RESULT:" + json.dumps({{
+    "mode": retopo_mode,
+    "high_tris": high_tris,
+    "low_tris": low_tris,
+}}))
+"""
+
+
+def retopo_bake_glb(
+    src_glb: Path,
+    dst_glb: Path,
+    *,
+    target_faces: int = 3500,
+    tex_size: int = 1024,
+    symmetry: bool = False,
+    ao_strength: float = 0.22,
+    normal_strength: float = 0.85,
+    samples: int = 8,
+    jpeg_quality: int = 88,
+    no_jpeg: bool = False,
+    blender_bin: str | None = None,
+) -> dict:
+    """Run automated local headless Blender QuadriFlow retopo + Cycles High-to-Low PBR bake on a .glb."""
+    blender = blender_bin or find_blender_binary()
+    if not blender:
+        raise SystemExit(
+            "Local 'blender' binary not found on PATH (or /Applications/Blender.app). "
+            "Install Blender 4.2+ / 5.x to run automated QuadriFlow retopo + PBR baking."
+        )
+    src_path = Path(src_glb).resolve()
+    dst_path = Path(dst_glb).resolve()
+    if not src_path.is_file():
+        raise SystemExit(f"Source GLB not found: {src_path}")
+
+    before_bytes = src_path.stat().st_size
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    script = build_retopo_bake_script(
+        src_path,
+        dst_path,
+        target_faces=target_faces,
+        tex_size=tex_size,
+        symmetry=symmetry,
+        ao_strength=ao_strength,
+        normal_strength=normal_strength,
+        samples=samples,
+        jpeg_quality=jpeg_quality,
+        no_jpeg=no_jpeg,
+    )
+    t0 = time.monotonic()
+    proc = subprocess.run(
+        [blender, "--background", "--python-expr", script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    elapsed = time.monotonic() - t0
+    stats: dict = {"mode": "unknown", "high_tris": 0, "low_tris": 0}
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("BANANA_RETOPO_RESULT:"):
+            stats = json.loads(line.split("BANANA_RETOPO_RESULT:", 1)[1])
+            break
+    stats["before_bytes"] = before_bytes
+    stats["after_bytes"] = dst_path.stat().st_size if dst_path.is_file() else 0
+    stats["elapsed_sec"] = round(elapsed, 2)
+    stats["output"] = str(dst_path)
+    return stats
+
+
+def cmd_retopo(args: argparse.Namespace) -> None:
+    """Automated Track-B Stage 2+3: QuadriFlow quad retopo + Cycles High-to-Low Albedo/Normal/Roughness/AO PBR bake."""
+    inp = Path(args.input).resolve()
+    if not inp.exists():
+        raise SystemExit(f"Input path not found: {inp}")
+
+    if inp.is_dir():
+        glb_files = sorted(p for p in inp.glob("*.glb") if p.is_file())
+        if not glb_files:
+            raise SystemExit(f"No .glb files found in directory: {inp}")
+        if args.in_place:
+            out_dir = inp
+        elif args.out:
+            out_dir = Path(args.out).resolve()
+        else:
+            out_dir = inp / "retopo"
+        pairs = [(p, out_dir / p.name) for p in glb_files]
+    else:
+        if args.in_place:
+            dst = inp
+        elif args.out:
+            out_p = Path(args.out).resolve()
+            dst = out_p / inp.name if out_p.is_dir() else out_p
+        else:
+            dst = inp.with_name(f"{inp.stem}-retopo.glb")
+        pairs = [(inp, dst)]
+
+    for src, dst in pairs:
+        stats = retopo_bake_glb(
+            src,
+            dst,
+            target_faces=args.target_faces,
+            tex_size=args.tex_size,
+            symmetry=args.symmetry,
+            ao_strength=args.ao_strength,
+            normal_strength=args.normal_strength,
+            samples=args.samples,
+            jpeg_quality=args.jpeg_quality,
+            no_jpeg=args.no_jpeg,
+        )
+        before_kb = stats["before_bytes"] / 1024.0
+        after_kb = stats["after_bytes"] / 1024.0
+        print(
+            f"OK  {dst.name:30s} | {stats['mode']:17s} | "
+            f"{stats['high_tris']:6d} -> {stats['low_tris']:5d} tris | "
+            f"{before_kb:7.1f} KB -> {after_kb:6.1f} KB | {stats['elapsed_sec']:.1f}s"
+        )
+        if args.preview:
+            preview_dir = dst.parent / "previews"
+            previews = render_blender_preview(dst, preview_dir)
+            if previews:
+                print(f"    Blender 4-angle + face-zoom previews saved in {preview_dir}")
+
+
 def render_blender_preview(glb_path: Path, preview_dir: Path, face_zoom: bool = True) -> list[Path]:
-    blender = shutil.which("blender") or ("/Applications/Blender.app/Contents/MacOS/Blender" if Path("/Applications/Blender.app/Contents/MacOS/Blender").is_file() else None)
+    blender = find_blender_binary()
     if not blender:
         print("WARN: 'blender' not found on PATH; skipping 4-angle preview.")
         return []
@@ -1465,9 +1799,32 @@ def cmd_mesh(args: argparse.Namespace) -> None:
 
     for item in prepared:
         name = item["name"]
+        entry = item["entry"]
         dest_glb = out_dir / f"{name}.glb"
-        subprocess.run(["gcloud", "storage", "cp", f"gs://{bucket}/{item['output']}", str(dest_glb), "--quiet"], check=True)
-        if jpeg_pack:
+        do_retopo = bool(args.retopo or entry.get("retopo", manifest.get("retopo", False)))
+        raw_glb = (out_dir / "raw" / f"{name}.glb") if do_retopo else dest_glb
+        raw_glb.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["gcloud", "storage", "cp", f"gs://{bucket}/{item['output']}", str(raw_glb), "--quiet"], check=True)
+
+        if do_retopo:
+            r_faces = int(args.retopo_faces if args.retopo_faces is not None else entry.get("retopoFaces", manifest.get("retopoFaces", 3500)))
+            r_tex = int(args.retopo_tex if args.retopo_tex is not None else entry.get("retopoTexSize", manifest.get("retopoTexSize", 1024)))
+            r_sym = bool(args.retopo_symmetry or entry.get("retopoSymmetry", manifest.get("retopoSymmetry", False)))
+            stats = retopo_bake_glb(
+                raw_glb,
+                dest_glb,
+                target_faces=r_faces,
+                tex_size=r_tex,
+                symmetry=r_sym,
+                jpeg_quality=jpeg_quality,
+                no_jpeg=args.no_jpeg,
+            )
+            print(
+                f"OK  {name:30s} -> {dest_glb} "
+                f"({stats['mode']} {stats['high_tris']} -> {stats['low_tris']} tris, "
+                f"{stats['before_bytes'] / (1024 * 1024):.2f} MB -> {stats['after_bytes'] / (1024 * 1024):.2f} MB PBR baked)"
+            )
+        elif jpeg_pack:
             before_b, after_b = repack_glb_jpeg(dest_glb, quality=jpeg_quality)
             if after_b < before_b:
                 print(
@@ -2325,7 +2682,26 @@ def main(argv: list[str] | None = None) -> None:
     p_me.add_argument("--estimate", action="store_true", help="Estimate GCP GPU cost without running a job")
     p_me.add_argument("--preview", action="store_true", help="Render 4-angle + 2x face-zoom PNG previews via local headless Blender")
     p_me.add_argument("--no-jpeg", action="store_true", help="Keep raw uncompressed PNG textures inside exported GLB (skip core-glTF JPEG packing)")
+    p_me.add_argument("--retopo", action="store_true", help="Auto-run local Blender QuadriFlow retopo + Cycles High-to-Low PBR bake (saves raw high-poly in <outDir>/raw/)")
+    p_me.add_argument("--retopo-faces", type=int, help="Target quad faces for --retopo (default: 3500 or manifest retopoFaces)")
+    p_me.add_argument("--retopo-tex", type=int, help="Baked PBR texture size for --retopo (default: 1024 or manifest retopoTexSize)")
+    p_me.add_argument("--retopo-symmetry", action="store_true", help="Enable X-axis QuadriFlow symmetry during --retopo (recommended for characters)")
     p_me.set_defaults(func=cmd_mesh)
+
+    p_rt = sub.add_parser("retopo", help="Local Blender QuadriFlow quad retopo + Cycles High-to-Low Albedo/Normal/Roughness/AO PBR bake ($0)")
+    p_rt.add_argument("input", help="Path to a high-poly .glb file or directory of .glb files")
+    p_rt.add_argument("-o", "--out", help="Output .glb file or directory (default: <stem>-retopo.glb or <dir>/retopo/)")
+    p_rt.add_argument("--in-place", action="store_true", help="Overwrite input .glb file(s) in place")
+    p_rt.add_argument("--target-faces", type=int, default=3500, help="Target QuadriFlow face count (default: 3500; ~1400-3000 props, ~6000-8000 rigged chars)")
+    p_rt.add_argument("--tex-size", type=int, default=1024, help="Baked PBR map resolution in px (default: 1024)")
+    p_rt.add_argument("--symmetry", action="store_true", help="Enable X-axis QuadriFlow symmetry (recommended for characters)")
+    p_rt.add_argument("--ao-strength", type=float, default=0.22, help="Crevice AO multiply strength into Base Color (default: 0.22; 0 disables AO bake)")
+    p_rt.add_argument("--normal-strength", type=float, default=0.85, help="Tangent Normal Map strength on exported material (default: 0.85)")
+    p_rt.add_argument("--samples", type=int, default=8, help="Cycles CPU bake samples (default: 8)")
+    p_rt.add_argument("--jpeg-quality", type=int, default=88, help="Exported glTF JPEG texture quality (default: 88)")
+    p_rt.add_argument("--no-jpeg", action="store_true", help="Export PNG textures instead of JPEG-packed glTF")
+    p_rt.add_argument("--preview", action="store_true", help="Render 4-angle + 2x face-zoom PNG previews of each baked .glb")
+    p_rt.set_defaults(func=cmd_retopo)
 
     p_ms = sub.add_parser("mesh-status", help="Inspect active/recent GCP Cloud Run 3D GPU executions and latest progress logs")
     p_ms.add_argument("--engine", choices=list(MESH_ENGINES), default=DEFAULT_MESH_ENGINE, help=f"3D engine to inspect (default: {DEFAULT_MESH_ENGINE})")

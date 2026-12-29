@@ -117,11 +117,33 @@ banana-batch mesh examples/meshes.json --estimate
 # Generate all models in ONE single GPU boot + JPEG-pack textures + 4-angle & 2x face Blender previews:
 banana-batch mesh examples/meshes.json --preview
 
+# Generate high-poly sculpts AND auto-run Stage 2+3 QuadriFlow retopo + High-to-Low PBR bake locally ($0):
+banana-batch mesh examples/meshes.json --retopo --retopo-faces 3500 --preview
+
+# Standalone local QuadriFlow retopo + Cycles High-to-Low Albedo/Normal/Roughness/AO PBR bake ($0):
+banana-batch retopo raw/prop-chalet.glb -o public/models/prop-chalet.glb --target-faces 4500 --preview
+banana-batch retopo raw/hero.glb -o public/models/hero.glb --target-faces 7000 --symmetry --tex-size 1024
+banana-batch retopo raw-dir/ -o game-ready/ --target-faces 2600
+
 # Generate a single model or switch engines:
 banana-batch glb  examples/meshes.json --only hero-character --preview
 banana-batch mesh examples/meshes.json --engine hunyuan3d --preview
 banana-batch mesh examples/meshes.json --no-jpeg   # keep raw uncompressed PNG textures
 ```
+
+#### 2-Track Studio 3D Pipeline (4-Stage PBR + Automated QuadriFlow Retopo & Bake)
+
+Raw single-pass image-to-3D output bakes fine details (sugar crystals, tight stripes, specular highlights) into lumpy geometry and flat diffuse textures. Follow the **2-Track Studio Pipeline** for crisp real-time PBR lighting and 10×–20× smaller game assets:
+
+- **Track A — Hard-Surface / Geometric Props** *(sleds, candy canes, gumdrops, bumpers, chevrons, signs, flags)*:
+  1. **Clean Subdivision Geometry** in Blender (silky-smooth surfaces, zero AI lumpiness).
+  2. **Crisp Unlit Albedo** (procedural or 2D UV texture — zero baked 2D highlights).
+  3. **Separate Normal & Roughness Maps** baked to 1K PBR (e.g., Voronoi sugar-crystal normals + clearcoat vs. matte snow).
+  4. **Real-Time Engine Lighting & IBL** (`PMREM` reflections, never baked lighting).
+- **Track B — Organic Characters & Hero Sculpted Props** *(rigged characters, chalets, snowmen, pine trees, dioramas)*:
+  1. **High-Poly Sculpt (`banana-batch mesh`):** Generate the ~95k–250k-tri sculpt on **TRELLIS.2-4B Blackwell**.
+  2. **Automated Quad Retopo + High-to-Low PBR Bake (`banana-batch retopo` or `mesh --retopo`):** Runs local headless Blender (`$0`) to convert the sculpt into a watertight low-poly quad mesh (`Voxel Remesh` → `QuadriFlow`, with `--symmetry` for characters and automatic clean decimation fallback), unwraps non-overlapping UVs, zeroes source `Metallic` (preventing black albedo bakes from metallic exports), and bakes **Albedo + crevice AO, Tangent Normal, and Roughness** maps from the high-poly sculpt onto the low-poly mesh in Cycles (`use_selected_to_active=True`).
+  3. **Skin & Rig on Uniform Quads:** Bind bones and vertex weights on the clean low-poly quad mesh so joints deform smoothly with zero pinching.
 
 - **Recommended 3-stage recipe (proven on stylized Nintendo/Pixar toybox characters):**
   1. **2D Style-Locked Concept (`banana-batch submit`):** Generate bust portrait first, then lock a **single front-3/4 render** to that portrait on `#FF00FF` and chroma-key via `banana-batch fetch --export`.

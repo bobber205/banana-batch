@@ -451,6 +451,65 @@ class BananaBatchTests(unittest.TestCase):
                 self.assertEqual(len(snap["localBatches"]), 1)
                 self.assertEqual(snap["localBatches"][0]["job"], "batches/demo123")
 
+    def test_retopo_bake_script_and_cli(self) -> None:
+        from unittest.mock import patch
+
+        script = bb.build_retopo_bake_script(
+            Path("/tmp/in.glb"),
+            Path("/tmp/out.glb"),
+            target_faces=4200,
+            tex_size=1024,
+            symmetry=True,
+            ao_strength=0.25,
+            normal_strength=0.9,
+            samples=12,
+        )
+        self.assertIn("quadriflow_remesh", script)
+        self.assertIn("use_mesh_symmetry=use_symmetry", script)
+        self.assertIn("use_symmetry = True", script)
+        self.assertIn("target_faces = 4200", script)
+        self.assertIn('m_in.default_value = 0.0', script)
+        self.assertIn('bake(type="NORMAL")', script)
+        self.assertIn('bake(type="ROUGHNESS")', script)
+        self.assertIn('bake(type="AO")', script)
+        self.assertIn("BANANA_RETOPO_RESULT:", script)
+
+        # CLI `banana-batch retopo` single-file flow with mocked Blender
+        class FakeProc:
+            def __init__(self, stdout: str):
+                self.returncode = 0
+                self.stdout = stdout
+                self.stderr = ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            src = tdir / "hero.glb"
+            dst = tdir / "hero_low.glb"
+            src.write_bytes(b"glTF" + b"\x00" * 2048)
+
+            def fake_blender(cmd, capture_output=False, text=False, check=False):
+                dst.write_bytes(b"glTF" + b"\x00" * 512)
+                return FakeProc('BANANA_RETOPO_RESULT:{"mode":"quadriflow","high_tris":95000,"low_tris":6800}\n')
+
+            with patch.object(bb, "find_blender_binary", return_value="/usr/bin/blender"):
+                with patch.object(bb.subprocess, "run", side_effect=fake_blender) as m_run:
+                    bb.main([
+                        "retopo",
+                        str(src),
+                        "-o",
+                        str(dst),
+                        "--target-faces",
+                        "3400",
+                        "--symmetry",
+                        "--tex-size",
+                        "1024",
+                    ])
+                    self.assertTrue(dst.is_file())
+                    self.assertEqual(m_run.call_count, 1)
+                    called_cmd = m_run.call_args[0][0]
+                    self.assertEqual(called_cmd[0], "/usr/bin/blender")
+                    self.assertIn("--background", called_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

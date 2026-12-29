@@ -1577,6 +1577,469 @@ def cmd_retopo(args: argparse.Namespace) -> None:
             previews = render_blender_preview(dst, preview_dir)
             if previews:
                 print(f"    Blender 4-angle + face-zoom previews saved in {preview_dir}")
+        if getattr(args, "qa", False):
+            if src == dst:
+                print("WARN: --qa skipped with --in-place (no separate high-poly reference kept).")
+            else:
+                qa_out = dst.parent / "qa" / f"{dst.stem}_qa.png"
+                qa_res = run_qa_3d(src, dst, qa_out, holdout=True)
+                print(
+                    f"    QA  [{qa_res['verdict']}] meanIoU={qa_res['mean_iou']:.4f} "
+                    f"minIoU={qa_res['min_iou']:.4f} meanDiff={qa_res['mean_diff']:.1f} "
+                    f"maxDefect={qa_res['max_defect_pct']:.2f}% -> {qa_out}"
+                )
+
+
+QA_STANDARD_VIEWS: list[tuple[str, float, float]] = [
+    ("front", 0.0, 14.0),
+    ("front34", -45.0, 18.0),
+    ("side", -90.0, 14.0),
+    ("back", 180.0, 18.0),
+]
+QA_HOLDOUT_VIEWS: list[tuple[str, float, float]] = [
+    ("holdout_top34", 45.0, 38.0),
+    ("holdout_low", -135.0, -4.0),
+]
+
+
+def build_qa_render_script(
+    ref_glb: Path | None,
+    cand_glb: Path,
+    out_dir: Path,
+    *,
+    views: list[tuple[str, float, float]],
+    res: int = 384,
+) -> str:
+    """Build a headless Blender script rendering ref (optional) and candidate from identical locked cameras with alpha."""
+    return f"""
+import math, os, bpy
+from mathutils import Vector
+
+ref_path = {str(ref_glb) if ref_glb else None!r}
+cand_path = {str(cand_glb)!r}
+out_dir = {str(out_dir)!r}
+views = {views!r}
+res = {int(res)}
+
+os.makedirs(out_dir, exist_ok=True)
+
+def setup_studio(use_alt_light=False):
+    scene = bpy.context.scene
+    engines = bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items
+    if 'BLENDER_EEVEE' in engines:
+        scene.render.engine = 'BLENDER_EEVEE'
+        scene.eevee.taa_render_samples = 16
+    elif 'BLENDER_EEVEE_NEXT' in engines:
+        scene.render.engine = 'BLENDER_EEVEE_NEXT'
+        scene.eevee.taa_render_samples = 16
+    else:
+        scene.render.engine = 'CYCLES'
+        scene.cycles.device = 'CPU'
+        scene.cycles.samples = 16
+    scene.render.resolution_x = res
+    scene.render.resolution_y = res
+    scene.render.film_transparent = True
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.image_settings.color_mode = 'RGBA'
+    scene.view_settings.view_transform = 'Standard'
+    world = bpy.data.worlds.new('QAWorld')
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get('Background')
+    if bg:
+        bg.inputs[0].default_value = (0.78, 0.88, 0.98, 1.0)
+        bg.inputs[1].default_value = 0.85
+    lights = (
+        [('Key', 2.8, (25, 0, 55)), ('Fill', 1.2, (60, 0, -125)), ('Rim', 1.8, (20, 0, 15))]
+        if use_alt_light
+        else [('Key', 3.2, (45, 0, -35)), ('Fill', 1.4, (55, 0, 145)), ('Rim', 1.2, (30, 0, 180))]
+    )
+    for name, energy, rot in lights:
+        ld = bpy.data.lights.new(name, type='SUN')
+        ld.energy = energy
+        lo = bpy.data.objects.new(name, ld)
+        lo.rotation_euler = tuple(math.radians(a) for a in rot)
+        scene.collection.objects.link(lo)
+    cam_d = bpy.data.cameras.new('QACam')
+    cam_d.lens = 50
+    cam = bpy.data.objects.new('QACam', cam_d)
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    return scene, cam
+
+def compute_bounds():
+    meshes = [o for o in bpy.context.scene.objects if o.type == 'MESH']
+    mins = Vector((1e9, 1e9, 1e9))
+    maxs = Vector((-1e9, -1e9, -1e9))
+    for obj in meshes:
+        for c in obj.bound_box:
+            w = obj.matrix_world @ Vector(c)
+            mins.x, mins.y, mins.z = min(mins.x, w.x), min(mins.y, w.y), min(mins.z, w.z)
+            maxs.x, maxs.y, maxs.z = max(maxs.x, w.x), max(maxs.y, w.y), max(maxs.z, w.z)
+    center = (mins + maxs) * 0.5
+    size = maxs - mins
+    radius = max(size.x, size.y, size.z, 0.1) * 0.55
+    return center, radius
+
+def render_model(glb_path, prefix, locked_bounds=None):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.import_scene.gltf(filepath=glb_path)
+    bounds = locked_bounds if locked_bounds is not None else compute_bounds()
+    center, radius = bounds
+    dist = radius * 3.1
+    # Standard views
+    std_views = [v for v in views if not v[0].startswith('holdout_')]
+    hold_views = [v for v in views if v[0].startswith('holdout_')]
+    scene, cam = setup_studio(use_alt_light=False)
+    for vname, az_d, el_d in std_views:
+        az, el = math.radians(az_d), math.radians(el_d)
+        cam.location = center + Vector((math.sin(az)*math.cos(el)*dist, -math.cos(az)*math.cos(el)*dist, math.sin(el)*dist))
+        cam.rotation_euler = (center - cam.location).to_track_quat('-Z', 'Y').to_euler()
+        scene.render.filepath = os.path.join(out_dir, f'{{prefix}}_{{vname}}.png')
+        bpy.ops.render.render(write_still=True)
+    if hold_views:
+        for o in list(bpy.context.scene.objects):
+            if o.type in ('LIGHT', 'CAMERA'):
+                bpy.data.objects.remove(o, do_unlink=True)
+        scene, cam = setup_studio(use_alt_light=True)
+        for vname, az_d, el_d in hold_views:
+            az, el = math.radians(az_d), math.radians(el_d)
+            cam.location = center + Vector((math.sin(az)*math.cos(el)*dist, -math.cos(az)*math.cos(el)*dist, math.sin(el)*dist))
+            cam.rotation_euler = (center - cam.location).to_track_quat('-Z', 'Y').to_euler()
+            scene.render.filepath = os.path.join(out_dir, f'{{prefix}}_{{vname}}.png')
+            bpy.ops.render.render(write_still=True)
+    return bounds
+
+locked = None
+if ref_path:
+    locked = render_model(ref_path, 'ref', locked_bounds=None)
+render_model(cand_path, 'cand', locked_bounds=locked)
+"""
+
+
+def _import_cv2():
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+        return cv2, np
+    except ImportError as exc:
+        raise SystemExit(
+            "OpenCV + NumPy required for `banana-batch qa`. Install with:\n"
+            "  python3 -m pip install --break-system-packages opencv-python-headless numpy"
+        ) from exc
+
+
+def analyze_qa_pair_cv2(
+    ref_rgba,
+    cand_rgba,
+    *,
+    diff_thresh: int = 38,
+    bg_rgb: tuple[int, int, int] = (195, 222, 250),
+) -> dict:
+    """Pixel-level OpenCV comparison between aligned RGBA reference and candidate renders.
+
+    Returns Silhouette IoU, mean RGB diff inside union silhouette, defect pixel %,
+    worst contiguous defect bounding box, and a combined heatmap+silhouette BGR image.
+    """
+    cv2, np = _import_cv2()
+    h, w = ref_rgba.shape[:2]
+    if cand_rgba.shape[:2] != (h, w):
+        cand_rgba = cv2.resize(cand_rgba, (w, h), interpolation=cv2.INTER_AREA)
+
+    ref_mask = ref_rgba[..., 3] > 20
+    cand_mask = cand_rgba[..., 3] > 20
+    inter = ref_mask & cand_mask
+    union = ref_mask | cand_mask
+    union_cnt = int(union.sum())
+    iou = float(inter.sum()) / float(union_cnt) if union_cnt > 0 else 1.0
+
+    # Composite both onto identical studio background for clean RGB diff
+    bg = np.full((h, w, 3), bg_rgb, dtype=np.float32)
+    ra = ref_rgba[..., 3:4].astype(np.float32) / 255.0
+    ca = cand_rgba[..., 3:4].astype(np.float32) / 255.0
+    ref_rgb = (ref_rgba[..., :3].astype(np.float32) * ra + bg * (1.0 - ra)).astype(np.uint8)
+    cand_rgb = (cand_rgba[..., :3].astype(np.float32) * ca + bg * (1.0 - ca)).astype(np.uint8)
+
+    diff_rgb = np.abs(ref_rgb.astype(np.int16) - cand_rgb.astype(np.int16))
+    diff_mag = diff_rgb.mean(axis=2).astype(np.uint8)
+
+    union_vals = diff_mag[union] if union_cnt > 0 else np.zeros((1,), dtype=np.uint8)
+    mean_diff = float(union_vals.mean())
+    defect_mask = (diff_mag > diff_thresh) & union
+    sil_xor = ref_mask ^ cand_mask
+    combined_defect = (defect_mask | sil_xor).astype(np.uint8)
+    defect_pct = (float(combined_defect.sum()) / float(max(1, union_cnt))) * 100.0
+
+    # Build diagnostic heatmap (Turbo colormap inside intersection + Green/Magenta silhouette diff)
+    scaled = np.clip(diff_mag.astype(np.float32) * 3.0, 0, 255).astype(np.uint8)
+    heat_bgr = cv2.applyColorMap(scaled, cv2.COLORMAP_TURBO)
+    heat_rgb = cv2.cvtColor(heat_bgr, cv2.COLOR_BGR2RGB)
+    # Darken background outside union
+    heat_rgb[~union] = (24, 32, 48)
+    # Mark silhouette discrepancies: Green = missing from candidate, Magenta = extra in candidate
+    heat_rgb[ref_mask & (~cand_mask)] = (40, 240, 110)
+    heat_rgb[cand_mask & (~ref_mask)] = (255, 60, 220)
+
+    # Locate largest contiguous defect cluster via connected components for auto-zoom crop
+    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(combined_defect, connectivity=8)
+    best_box = (w // 4, h // 4, (3 * w) // 4, (3 * h) // 4)
+    best_area = 0
+    for lbl in range(1, num_labels):
+        area = int(stats[lbl, cv2.CC_STAT_AREA])
+        if area > best_area:
+            best_area = area
+            x = int(stats[lbl, cv2.CC_STAT_LEFT])
+            y = int(stats[lbl, cv2.CC_STAT_TOP])
+            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            pad = max(24, int(max(bw, bh) * 0.45))
+            side = max(bw, bh) + 2 * pad
+            side = min(max(side, 96), min(w, h))
+            cx, cy = x + bw // 2, y + bh // 2
+            x0 = max(0, min(w - side, cx - side // 2))
+            y0 = max(0, min(h - side, cy - side // 2))
+            best_box = (x0, y0, x0 + side, y0 + side)
+
+    return {
+        "iou": round(iou, 4),
+        "mean_diff": round(mean_diff, 2),
+        "defect_pct": round(defect_pct, 2),
+        "worst_cluster_px": best_area,
+        "crop_box": best_box,
+        "ref_rgb": ref_rgb,
+        "cand_rgb": cand_rgb,
+        "heat_rgb": heat_rgb,
+    }
+
+
+def _extract_2d_ref_rgba(img_path: Path, size: int):
+    """Load a 2D reference image, extract foreground silhouette (alpha or border color), and center-pad to size x size."""
+    cv2, np = _import_cv2()
+    raw = cv2.imread(str(img_path), cv2.IMREAD_UNCHANGED)
+    if raw is None:
+        raise SystemExit(f"Could not read reference image: {img_path}")
+    if raw.ndim == 2:
+        raw = cv2.cvtColor(raw, cv2.COLOR_GRAY2BGRA)
+    elif raw.shape[2] == 3:
+        # Estimate background from 4 corners and create foreground alpha mask
+        corners = np.vstack([raw[0, 0], raw[0, -1], raw[-1, 0], raw[-1, -1]]).astype(np.float32)
+        bg = np.median(corners, axis=0)
+        dist = np.linalg.norm(raw.astype(np.float32) - bg[None, None, :], axis=2)
+        alpha = np.where(dist > 28.0, 255, 0).astype(np.uint8)
+        raw = np.dstack([raw, alpha])
+    rgba = cv2.cvtColor(raw, cv2.COLOR_BGRA2RGBA)
+    ys, xs = np.where(rgba[..., 3] > 20)
+    if len(xs) == 0:
+        return cv2.resize(rgba, (size, size), interpolation=cv2.INTER_AREA)
+    x0, x1, y0, y1 = int(xs.min()), int(xs.max()) + 1, int(ys.min()), int(ys.max()) + 1
+    crop = rgba[y0:y1, x0:x1]
+    ch, cw = crop.shape[:2]
+    target = int(size * 0.82)
+    scale = min(target / max(1, cw), target / max(1, ch))
+    nw, nh = max(1, int(cw * scale)), max(1, int(ch * scale))
+    resized = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_AREA)
+    canvas = np.zeros((size, size, 4), dtype=np.uint8)
+    ox, oy = (size - nw) // 2, (size - nh) // 2
+    canvas[oy : oy + nh, ox : ox + nw] = resized
+    return canvas
+
+
+def run_qa_3d(
+    ref_path: Path,
+    cand_glb: Path,
+    out_png: Path,
+    *,
+    res: int = 384,
+    diff_thresh: int = 38,
+    min_iou_pass: float = 0.94,
+    max_defect_pass: float = 3.5,
+    holdout: bool = False,
+    angle_2d: str = "front34",
+    blender_bin: str | None = None,
+) -> dict:
+    """Run automated OpenCV visual QA comparing a 3D reference GLB (or 2D reference image) vs a candidate GLB."""
+    cv2, np = _import_cv2()
+    import tempfile
+
+    blender = blender_bin or find_blender_binary()
+    if not blender:
+        raise SystemExit("Local 'blender' binary not found on PATH (or /Applications/Blender.app).")
+
+    ref_p = Path(ref_path).resolve()
+    cand_p = Path(cand_glb).resolve()
+    out_p = Path(out_png).resolve()
+    if not ref_p.is_file():
+        raise SystemExit(f"Reference file not found: {ref_p}")
+    if not cand_p.is_file():
+        raise SystemExit(f"Candidate GLB not found: {cand_p}")
+
+    is_2d_ref = ref_p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp"}
+    if is_2d_ref:
+        angle_map = {v[0]: v for v in QA_STANDARD_VIEWS}
+        views = [angle_map.get(angle_2d, QA_STANDARD_VIEWS[1])]
+    else:
+        views = list(QA_STANDARD_VIEWS) + (list(QA_HOLDOUT_VIEWS) if holdout else [])
+
+    with tempfile.TemporaryDirectory(prefix="banana_qa_") as tmp:
+        tmp_dir = Path(tmp)
+        script = build_qa_render_script(
+            None if is_2d_ref else ref_p,
+            cand_p,
+            tmp_dir,
+            views=views,
+            res=res,
+        )
+        subprocess.run([blender, "--background", "--python-expr", script], capture_output=True, text=True, check=True)
+
+        per_view: dict[str, dict] = {}
+        for vname, _, _ in views:
+            cand_im = cv2.imread(str(tmp_dir / f"cand_{vname}.png"), cv2.IMREAD_UNCHANGED)
+            cand_rgba = cv2.cvtColor(cand_im, cv2.COLOR_BGRA2RGBA)
+            if is_2d_ref:
+                ref_rgba = _extract_2d_ref_rgba(ref_p, res)
+                # Normalize candidate bounding box to match 2D reference framing
+                ys, xs = np.where(cand_rgba[..., 3] > 20)
+                if len(xs) > 0:
+                    x0, x1, y0, y1 = int(xs.min()), int(xs.max()) + 1, int(ys.min()), int(ys.max()) + 1
+                    crop = cand_rgba[y0:y1, x0:x1]
+                    ch, cw = crop.shape[:2]
+                    target = int(res * 0.82)
+                    sc = min(target / max(1, cw), target / max(1, ch))
+                    nw, nh = max(1, int(cw * sc)), max(1, int(ch * sc))
+                    rz = cv2.resize(crop, (nw, nh), interpolation=cv2.INTER_AREA)
+                    c_can = np.zeros((res, res, 4), dtype=np.uint8)
+                    ox, oy = (res - nw) // 2, (res - nh) // 2
+                    c_can[oy : oy + nh, ox : ox + nw] = rz
+                    cand_rgba = c_can
+            else:
+                ref_im = cv2.imread(str(tmp_dir / f"ref_{vname}.png"), cv2.IMREAD_UNCHANGED)
+                ref_rgba = cv2.cvtColor(ref_im, cv2.COLOR_BGRA2RGBA)
+            per_view[vname] = analyze_qa_pair_cv2(ref_rgba, cand_rgba, diff_thresh=diff_thresh)
+
+    std_names = [v[0] for v in views if not v[0].startswith("holdout_")]
+    hold_names = [v[0] for v in views if v[0].startswith("holdout_")]
+    all_names = std_names + hold_names
+
+    mean_iou = round(sum(per_view[n]["iou"] for n in all_names) / len(all_names), 4)
+    min_iou = round(min(per_view[n]["iou"] for n in all_names), 4)
+    mean_diff = round(sum(per_view[n]["mean_diff"] for n in all_names) / len(all_names), 2)
+    max_defect_pct = round(max(per_view[n]["defect_pct"] for n in all_names), 2)
+    worst_view = max(all_names, key=lambda n: per_view[n]["defect_pct"] + (1.0 - per_view[n]["iou"]) * 100.0)
+
+    if min_iou >= min_iou_pass and max_defect_pct <= max_defect_pass:
+        verdict = "PASS"
+        verdict_color = (46, 204, 113)
+    elif min_iou >= min_iou_pass - 0.04 and max_defect_pct <= max_defect_pass * 2.2:
+        verdict = "WARN"
+        verdict_color = (241, 196, 15)
+    else:
+        verdict = "FAIL"
+        verdict_color = (231, 76, 60)
+
+    # Compose ONE compact diagnostic sheet:
+    # Rows 1-3: Ref, Cand, Heatmap across standard views (1 or 4 cols)
+    # Row 4: Auto-zoomed worst-defect crop (Ref | Cand | Heatmap | Scorecard)
+    cols = max(4, len(std_names))
+    sheet = np.full((res * 4, res * cols, 3), (18, 24, 38), dtype=np.uint8)
+
+    def stamp(img, text, color=(255, 255, 255), y_off=0):
+        cv2.rectangle(img, (0, y_off), (img.shape[1], y_off + 26), (14, 20, 32), -1)
+        cv2.putText(img, text, (8, y_off + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1, cv2.LINE_AA)
+
+    for ci, vname in enumerate(std_names):
+        r = per_view[vname]
+        x = ci * res
+        t_ref = r["ref_rgb"].copy()
+        stamp(t_ref, f"REF: {vname}")
+        t_cand = r["cand_rgb"].copy()
+        stamp(t_cand, f"CAND: {vname}")
+        t_heat = r["heat_rgb"].copy()
+        stamp(t_heat, f"IoU={r['iou']:.3f} Diff={r['mean_diff']:.1f} Def={r['defect_pct']:.1f}%", (255, 220, 120))
+        # Highlight crop box on worst view
+        if vname == worst_view:
+            bx0, by0, bx1, by1 = r["crop_box"]
+            cv2.rectangle(t_cand, (bx0, by0), (bx1, by1), (255, 80, 80), 2)
+            cv2.rectangle(t_heat, (bx0, by0), (bx1, by1), (255, 255, 255), 2)
+        sheet[0:res, x : x + res] = t_ref
+        sheet[res : 2 * res, x : x + res] = t_cand
+        sheet[2 * res : 3 * res, x : x + res] = t_heat
+
+    # Row 4: Auto-zoomed worst-defect crops + Scorecard
+    wr = per_view[worst_view]
+    bx0, by0, bx1, by1 = wr["crop_box"]
+    for idx, (label, src_arr) in enumerate([
+        (f"ZOOM REF ({worst_view})", wr["ref_rgb"]),
+        (f"ZOOM CAND ({worst_view})", wr["cand_rgb"]),
+        (f"ZOOM HEAT ({wr['worst_cluster_px']}px)", wr["heat_rgb"]),
+    ]):
+        crop = src_arr[by0:by1, bx0:bx1]
+        zoom = cv2.resize(crop, (res, res), interpolation=cv2.INTER_NEAREST)
+        stamp(zoom, label, (140, 230, 255))
+        sheet[3 * res : 4 * res, idx * res : (idx + 1) * res] = zoom
+
+    card = np.full((res, res, 3), (16, 22, 36), dtype=np.uint8)
+    cv2.rectangle(card, (0, 0), (res, 56), verdict_color, -1)
+    cv2.putText(card, f"QA {verdict}", (16, 39), cv2.FONT_HERSHEY_SIMPLEX, 1.15, (15, 20, 30), 3, cv2.LINE_AA)
+    lines = [
+        f"Model: {cand_p.stem}",
+        f"Mean IoU: {mean_iou:.4f} (pass >= {min_iou_pass})",
+        f"Min  IoU: {min_iou:.4f}",
+        f"Mean Diff: {mean_diff:.2f} / 255",
+        f"Max Defect: {max_defect_pct:.2f}% (pass <= {max_defect_pass}%)",
+        f"Worst View: {worst_view}",
+        "Heatmap: Turbo=RGB diff",
+        "Green=Ref-only  Magenta=Cand-only",
+    ]
+    if hold_names:
+        h_iou = sum(per_view[n]["iou"] for n in hold_names) / len(hold_names)
+        h_def = max(per_view[n]["defect_pct"] for n in hold_names)
+        lines.append(f"Holdout(2): IoU={h_iou:.3f} Def={h_def:.1f}%")
+    for li, text in enumerate(lines):
+        cv2.putText(card, text, (14, 86 + li * 30), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (230, 240, 255), 1, cv2.LINE_AA)
+    sheet[3 * res : 4 * res, 3 * res : 4 * res] = card
+
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out_p), cv2.cvtColor(sheet, cv2.COLOR_RGB2BGR))
+
+    return {
+        "verdict": verdict,
+        "mean_iou": mean_iou,
+        "min_iou": min_iou,
+        "mean_diff": mean_diff,
+        "max_defect_pct": max_defect_pct,
+        "worst_view": worst_view,
+        "per_view": {k: {m: v[m] for m in ("iou", "mean_diff", "defect_pct", "worst_cluster_px")} for k, v in per_view.items()},
+        "diagnostic_png": str(out_p),
+    }
+
+
+def cmd_qa(args: argparse.Namespace) -> None:
+    """Run automated OpenCV visual QA (Silhouette IoU, Diff Heatmap, Auto-Crop Zoom, 4-angle + Holdout checks)."""
+    ref_p = Path(args.reference).resolve()
+    cand_p = Path(args.candidate).resolve()
+    out_p = Path(args.out).resolve() if args.out else cand_p.with_name(f"{cand_p.stem}_qa.png")
+    res = run_qa_3d(
+        ref_p,
+        cand_p,
+        out_p,
+        res=args.res,
+        diff_thresh=args.diff_thresh,
+        min_iou_pass=args.min_iou,
+        max_defect_pass=args.max_defect,
+        holdout=args.holdout,
+        angle_2d=args.angle,
+    )
+    print(f"=== banana-batch qa [{res['verdict']}] : {cand_p.name} ===")
+    for vname, m in res["per_view"].items():
+        print(f"  {vname:15s} | IoU={m['iou']:.4f} | meanDiff={m['mean_diff']:5.2f} | defect={m['defect_pct']:5.2f}% | cluster={m['worst_cluster_px']}px")
+    print(
+        f"SUMMARY: verdict={res['verdict']} | meanIoU={res['mean_iou']:.4f} | "
+        f"minIoU={res['min_iou']:.4f} | meanDiff={res['mean_diff']:.2f} | "
+        f"maxDefect={res['max_defect_pct']:.2f}% | worst={res['worst_view']}"
+    )
+    print(f"Diagnostic sheet: {res['diagnostic_png']}")
+    if args.strict and res["verdict"] == "FAIL":
+        raise SystemExit(1)
 
 
 def render_blender_preview(glb_path: Path, preview_dir: Path, face_zoom: bool = True) -> list[Path]:
@@ -2701,7 +3164,21 @@ def main(argv: list[str] | None = None) -> None:
     p_rt.add_argument("--jpeg-quality", type=int, default=88, help="Exported glTF JPEG texture quality (default: 88)")
     p_rt.add_argument("--no-jpeg", action="store_true", help="Export PNG textures instead of JPEG-packed glTF")
     p_rt.add_argument("--preview", action="store_true", help="Render 4-angle + 2x face-zoom PNG previews of each baked .glb")
+    p_rt.add_argument("--qa", action="store_true", help="Auto-run OpenCV visual QA (Silhouette IoU + Diff Heatmap + Holdout views) against high-poly source")
     p_rt.set_defaults(func=cmd_retopo)
+
+    p_qa = sub.add_parser("qa", help="OpenCV visual QA ruler: 4-angle Silhouette IoU, Diff Heatmap, Auto-Crop Defect Zoom, and Holdout checks")
+    p_qa.add_argument("reference", help="Reference high-poly .glb OR 2D reference image (.png/.jpg/.webp)")
+    p_qa.add_argument("candidate", help="Candidate .glb model to verify")
+    p_qa.add_argument("-o", "--out", help="Output combined diagnostic PNG path (default: <candidate>_qa.png)")
+    p_qa.add_argument("--res", type=int, default=384, help="Per-tile render resolution in px (default: 384)")
+    p_qa.add_argument("--diff-thresh", type=int, default=38, help="RGB diff threshold (0-255) for flagging defect pixels (default: 38)")
+    p_qa.add_argument("--min-iou", type=float, default=0.94, help="Minimum Silhouette IoU for PASS (default: 0.94)")
+    p_qa.add_argument("--max-defect", type=float, default=3.5, help="Maximum defect area %% for PASS (default: 3.5)")
+    p_qa.add_argument("--holdout", action="store_true", help="Also evaluate 2 holdout camera angles under alternate lighting (prevents overfitting)")
+    p_qa.add_argument("--angle", choices=["front", "front34", "side", "back"], default="front34", help="Camera angle when reference is a 2D image (default: front34)")
+    p_qa.add_argument("--strict", action="store_true", help="Exit non-zero if verdict is FAIL")
+    p_qa.set_defaults(func=cmd_qa)
 
     p_ms = sub.add_parser("mesh-status", help="Inspect active/recent GCP Cloud Run 3D GPU executions and latest progress logs")
     p_ms.add_argument("--engine", choices=list(MESH_ENGINES), default=DEFAULT_MESH_ENGINE, help=f"3D engine to inspect (default: {DEFAULT_MESH_ENGINE})")

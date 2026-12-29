@@ -510,6 +510,31 @@ class BananaBatchTests(unittest.TestCase):
                     self.assertEqual(called_cmd[0], "/usr/bin/blender")
                     self.assertIn("--background", called_cmd)
 
+    def test_opencv_qa_metrics_and_defect_crop(self) -> None:
+        import numpy as np
+
+        # Identical 128x128 synthetic RGBA renders -> IoU 1.0, 0% defect
+        ref = np.zeros((128, 128, 4), dtype=np.uint8)
+        ref[24:104, 24:104] = (80, 160, 220, 255)
+        cand_same = ref.copy()
+        r_same = bb.analyze_qa_pair_cv2(ref, cand_same)
+        self.assertAlmostEqual(r_same["iou"], 1.0, places=4)
+        self.assertAlmostEqual(r_same["mean_diff"], 0.0, places=2)
+        self.assertAlmostEqual(r_same["defect_pct"], 0.0, places=2)
+
+        # Introduce a 16x16 black bake-miss defect patch -> detected & localized
+        cand_bad = ref.copy()
+        cand_bad[40:56, 60:76, :3] = (0, 0, 0)
+        r_bad = bb.analyze_qa_pair_cv2(ref, cand_bad)
+        self.assertAlmostEqual(r_bad["iou"], 1.0, places=4)
+        self.assertGreater(r_bad["defect_pct"], 3.5)
+        self.assertEqual(r_bad["worst_cluster_px"], 256)
+        x0, y0, x1, y1 = r_bad["crop_box"]
+        self.assertLessEqual(x0, 60)
+        self.assertGreaterEqual(x1, 76)
+        self.assertLessEqual(y0, 40)
+        self.assertGreaterEqual(y1, 56)
+
 
 if __name__ == "__main__":
     unittest.main()

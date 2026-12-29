@@ -1262,12 +1262,15 @@ def build_retopo_bake_script(
     symmetry: bool = False,
     ao_strength: float = 0.22,
     normal_strength: float = 0.85,
+    clean_albedo: bool = False,
     samples: int = 8,
     jpeg_quality: int = 88,
     no_jpeg: bool = False,
 ) -> str:
     """Build a self-contained headless Blender script for Stage 2+3 QuadriFlow retopo + Cycles High-to-Low PBR bake."""
     export_fmt = "AUTO" if no_jpeg else "JPEG"
+    eff_ao = 0.0 if clean_albedo else float(ao_strength)
+    eff_norm = 0.0 if clean_albedo else float(normal_strength)
     return f"""
 import json, math, os, bpy
 from mathutils import Vector
@@ -1277,8 +1280,9 @@ dst = {str(dst_glb)!r}
 target_faces = {int(target_faces)}
 tex_size = {int(tex_size)}
 use_symmetry = {bool(symmetry)!r}
-ao_strength = {float(ao_strength)}
-normal_strength = {float(normal_strength)}
+ao_strength = {eff_ao}
+normal_strength = {eff_norm}
+clean_albedo = {bool(clean_albedo)!r}
 samples = {int(samples)}
 export_fmt = {export_fmt!r}
 jpeg_quality = {int(jpeg_quality)}
@@ -1408,10 +1412,12 @@ low_obj.select_set(True)
 bpy.context.view_layer.objects.active = low_obj
 
 bpy.ops.object.bake(type="DIFFUSE", pass_filter={{"COLOR"}})
-bake_target.image = img_norm
-bpy.ops.object.bake(type="NORMAL")
-bake_target.image = img_rough
-bpy.ops.object.bake(type="ROUGHNESS")
+if normal_strength > 0.0:
+    bake_target.image = img_norm
+    bpy.ops.object.bake(type="NORMAL")
+if not clean_albedo:
+    bake_target.image = img_rough
+    bpy.ops.object.bake(type="ROUGHNESS")
 if ao_strength > 0.0:
     bake_target.image = img_ao
     bpy.ops.object.bake(type="AO")
@@ -1432,16 +1438,20 @@ if ao_strength > 0.0:
 else:
     nt.links.new(n_col.outputs["Color"], bsdf.inputs["Base Color"])
 
-n_rough = nt.nodes.new("ShaderNodeTexImage")
-n_rough.image = img_rough
-nt.links.new(n_rough.outputs["Color"], bsdf.inputs["Roughness"])
+if clean_albedo:
+    bsdf.inputs["Roughness"].default_value = 0.72
+else:
+    n_rough = nt.nodes.new("ShaderNodeTexImage")
+    n_rough.image = img_rough
+    nt.links.new(n_rough.outputs["Color"], bsdf.inputs["Roughness"])
 
-n_norm = nt.nodes.new("ShaderNodeTexImage")
-n_norm.image = img_norm
-nmap = nt.nodes.new("ShaderNodeNormalMap")
-nmap.inputs["Strength"].default_value = normal_strength
-nt.links.new(n_norm.outputs["Color"], nmap.inputs["Color"])
-nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+if normal_strength > 0.0:
+    n_norm = nt.nodes.new("ShaderNodeTexImage")
+    n_norm.image = img_norm
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nmap.inputs["Strength"].default_value = normal_strength
+    nt.links.new(n_norm.outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
 bpy.data.objects.remove(high_obj, do_unlink=True)
 bpy.ops.object.select_all(action="DESELECT")
@@ -1474,6 +1484,7 @@ def retopo_bake_glb(
     symmetry: bool = False,
     ao_strength: float = 0.22,
     normal_strength: float = 0.85,
+    clean_albedo: bool = False,
     samples: int = 8,
     jpeg_quality: int = 88,
     no_jpeg: bool = False,
@@ -1501,6 +1512,7 @@ def retopo_bake_glb(
         symmetry=symmetry,
         ao_strength=ao_strength,
         normal_strength=normal_strength,
+        clean_albedo=clean_albedo,
         samples=samples,
         jpeg_quality=jpeg_quality,
         no_jpeg=no_jpeg,
@@ -1553,14 +1565,17 @@ def cmd_retopo(args: argparse.Namespace) -> None:
         pairs = [(inp, dst)]
 
     for src, dst in pairs:
+        lod1_faces = getattr(args, "lod", None)
+        primary_dst = dst.with_name(f"{dst.stem}-lod0.glb") if lod1_faces else dst
         stats = retopo_bake_glb(
             src,
-            dst,
+            primary_dst,
             target_faces=args.target_faces,
             tex_size=args.tex_size,
             symmetry=args.symmetry,
             ao_strength=args.ao_strength,
             normal_strength=args.normal_strength,
+            clean_albedo=getattr(args, "clean_albedo", False),
             samples=args.samples,
             jpeg_quality=args.jpeg_quality,
             no_jpeg=args.no_jpeg,
@@ -1568,23 +1583,42 @@ def cmd_retopo(args: argparse.Namespace) -> None:
         before_kb = stats["before_bytes"] / 1024.0
         after_kb = stats["after_bytes"] / 1024.0
         print(
-            f"OK  {dst.name:30s} | {stats['mode']:17s} | "
+            f"OK  {primary_dst.name:30s} | {stats['mode']:17s} | "
             f"{stats['high_tris']:6d} -> {stats['low_tris']:5d} tris | "
             f"{before_kb:7.1f} KB -> {after_kb:6.1f} KB | {stats['elapsed_sec']:.1f}s"
         )
+        if lod1_faces:
+            lod1_stats = retopo_bake_glb(
+                src,
+                dst,
+                target_faces=int(lod1_faces),
+                tex_size=args.tex_size,
+                symmetry=args.symmetry,
+                ao_strength=args.ao_strength,
+                normal_strength=args.normal_strength,
+                clean_albedo=getattr(args, "clean_albedo", False),
+                samples=args.samples,
+                jpeg_quality=args.jpeg_quality,
+                no_jpeg=args.no_jpeg,
+            )
+            print(
+                f"OK  {dst.name:30s} | {lod1_stats['mode']:17s} | "
+                f"{lod1_stats['high_tris']:6d} -> {lod1_stats['low_tris']:5d} tris | "
+                f"{lod1_stats['before_bytes'] / 1024.0:7.1f} KB -> {lod1_stats['after_bytes'] / 1024.0:6.1f} KB | {lod1_stats['elapsed_sec']:.1f}s (LOD1)"
+            )
         if args.preview:
-            preview_dir = dst.parent / "previews"
-            previews = render_blender_preview(dst, preview_dir)
+            preview_dir = primary_dst.parent / "previews"
+            previews = render_blender_preview(primary_dst, preview_dir)
             if previews:
                 print(f"    Blender 4-angle + face-zoom previews saved in {preview_dir}")
         if getattr(args, "qa", True) and not getattr(args, "no_qa", False):
-            if src == dst:
+            if src == primary_dst:
                 print("WARN: OpenCV QA skipped with --in-place (no separate high-poly reference kept).")
             else:
                 try:
                     _import_cv2()
-                    qa_out = dst.parent / "qa" / f"{dst.stem}_qa.png"
-                    qa_res = run_qa_3d(src, dst, qa_out, holdout=True)
+                    qa_out = primary_dst.parent / "qa" / f"{primary_dst.stem}_qa.png"
+                    qa_res = run_qa_3d(src, primary_dst, qa_out, holdout=True)
                     print(
                         f"    QA  [{qa_res['verdict']}] meanIoU={qa_res['mean_iou']:.4f} "
                         f"minIoU={qa_res['min_iou']:.4f} meanDiff={qa_res['mean_diff']:.1f} "
@@ -3186,7 +3220,9 @@ def main(argv: list[str] | None = None) -> None:
     p_rt.add_argument("--tex-size", type=int, default=1024, help="Baked PBR map resolution in px (default: 1024)")
     p_rt.add_argument("--symmetry", action="store_true", help="Enable X-axis QuadriFlow symmetry (recommended for characters)")
     p_rt.add_argument("--ao-strength", type=float, default=0.22, help="Crevice AO multiply strength into Base Color (default: 0.22; 0 disables AO bake)")
-    p_rt.add_argument("--normal-strength", type=float, default=0.85, help="Tangent Normal Map strength on exported material (default: 0.85)")
+    p_rt.add_argument("--normal-strength", type=float, default=0.85, help="Tangent Normal Map strength on exported material (default: 0.85; 0 disables normal bake)")
+    p_rt.add_argument("--clean-albedo", action="store_true", help="Clean toybox Albedo + uniform Roughness (skips 8-sample AO & tangent normalMap; ideal for smooth snow foliage & Three.js SkinnedMesh)")
+    p_rt.add_argument("--lod", type=int, help="Also export a 2-tier LOD pair: <stem>-lod0.glb (--target-faces) + <stem>.glb (--lod faces) for zero-pop-in instanced forests")
     p_rt.add_argument("--samples", type=int, default=8, help="Cycles CPU bake samples (default: 8)")
     p_rt.add_argument("--jpeg-quality", type=int, default=88, help="Exported glTF JPEG texture quality (default: 88)")
     p_rt.add_argument("--no-jpeg", action="store_true", help="Export PNG textures instead of JPEG-packed glTF")

@@ -120,13 +120,14 @@ banana-batch mesh examples/meshes.json --preview
 # Generate high-poly sculpts AND auto-run Stage 2+3 QuadriFlow retopo + High-to-Low PBR bake locally ($0):
 banana-batch mesh examples/meshes.json --retopo --retopo-faces 3500 --preview
 
-# Standalone local QuadriFlow retopo + Cycles High-to-Low Albedo/Normal/Roughness/AO PBR bake ($0):
-banana-batch retopo raw/prop-chalet.glb -o public/models/prop-chalet.glb --target-faces 4500 --preview --qa
-banana-batch retopo raw/hero.glb -o public/models/hero.glb --target-faces 7000 --symmetry --tex-size 1024
+# Standalone local QuadriFlow retopo + tight-cage Cycles PBR bake + automatic OpenCV QA ($0):
+banana-batch retopo raw/prop-chalet.glb -o public/models/prop-chalet.glb --target-faces 4500 --preview
+banana-batch retopo raw/prop-pine-tree.glb -o public/models/prop-pine-tree.glb --target-faces 14000 --lod 2250 --clean-albedo
 banana-batch retopo raw-dir/ -o game-ready/ --target-faces 2600
 
 # Automated OpenCV Visual QA Ruler (4 locked angles + 2 holdout angles + Silhouette IoU + Diff Heatmap + Worst-Defect Zoom):
 banana-batch qa raw/prop-ice-arch.glb public/models/prop-ice-arch.glb --holdout
+banana-batch qa raw/edward-apose.glb public/models/edward-rigged.glb --normalize --holdout
 banana-batch qa art/refs/sled-front34.png public/models/sled-costco-blue.glb --angle front34
 
 # Generate a single model or switch engines:

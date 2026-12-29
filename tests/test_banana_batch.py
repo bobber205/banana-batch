@@ -474,6 +474,16 @@ class BananaBatchTests(unittest.TestCase):
         self.assertIn('bake(type="AO")', script)
         self.assertIn("BANANA_RETOPO_RESULT:", script)
 
+        clean_script = bb.build_retopo_bake_script(
+            Path("/tmp/tree.glb"),
+            Path("/tmp/tree_lod0.glb"),
+            target_faces=14000,
+            clean_albedo=True,
+        )
+        self.assertIn("clean_albedo = True", clean_script)
+        self.assertIn("ao_strength = 0.0", clean_script)
+        self.assertIn("normal_strength = 0.0", clean_script)
+
         # CLI `banana-batch retopo` single-file flow with mocked Blender
         class FakeProc:
             def __init__(self, stdout: str):

@@ -45,3 +45,16 @@ All 2D art, 3D meshes, music, TTS, and GCP 3D infrastructure provisioning across
   ```sh
   python3 -m unittest discover -s tests -v
   ```
+
+
+## 2-Track Studio 3D Pipeline (4-Stage PBR + Quad Retopo & Normal Bake)
+Never rely on raw single-pass image-to-3D output for final game assets with fine geometric/surface detail:
+- **Track A — Hard-Surface / Geometric Props** *(sleds, candy canes, gumdrops, bumpers, chevrons, signs, flags)*:
+  1. **Clean Subdivision Geometry** in Blender (silky-smooth, zero AI lumpiness).
+  2. **Crisp Unlit Albedo** (procedural or 2D UV texture — zero baked 2D highlights).
+  3. **Separate Normal & Roughness Maps** baked to 1K PBR (e.g., Voronoi sugar-crystal normal + glossy clearcoat vs. matte snow).
+  4. **Real-Time Engine Lighting & IBL** (`PMREM` environment reflections, never baked lighting).
+- **Track B — Organic Characters & Hero Sculpted Props** *(rigged characters, chalets, snowmen, pine trees, dioramas)*:
+  1. **High-Poly Sculpt:** Generate the ~95k–250k-tri high-poly sculpt via `banana-batch mesh` (**TRELLIS.2-4B Blackwell**).
+  2. **Quad Retopo + High-to-Low PBR Bake:** Convert to a clean low-poly quad mesh (`Voxel Remesh` → `QuadriFlow` with symmetry for rigged characters, fallback to clean decimation if non-manifold) and bake **Albedo + Tangent Normal + Roughness + AO** from the high-poly sculpt onto the low-poly mesh in Cycles (`use_selected_to_active=True`).
+  3. **Skin & Rig on Uniform Quads:** Bind armature & weights on the retopologized low-poly mesh so elbows, knees, and shoulders deform cleanly with zero pinching, then verify poses live in the engine.

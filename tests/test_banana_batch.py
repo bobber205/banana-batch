@@ -383,6 +383,50 @@ class BananaBatchTests(unittest.TestCase):
         # --dry-run succeeds offline without calling gcloud
         bb.main(["setup-gcp", "--project", "brand-new-proj", "--dry-run"])
 
+    def test_mesh_pixal3d_engine_env_estimate_and_setup_plan(self) -> None:
+        from unittest.mock import patch
+
+        self.assertEqual(bb.resolve_mesh_engine({}, cli_job="pixal3d-pro6000-job"), "pixal3d")
+        manifest = {
+            "engine": "pixal3d",
+            "project": "demo-proj",
+            "bucket": "demo-bucket",
+            "resolution": 1536,
+            "models": [{"name": "hero-armor", "image": "hero.jpg"}],
+        }
+        est = bb.estimate_mesh_manifest(manifest, manifest["models"])
+        self.assertEqual(est["engine"], "pixal3d")
+        self.assertEqual(est["rows"][0][1], "1536 single")
+
+        env = bb.build_gcp_mesh_env(manifest["models"][0], manifest, ["in/hero_0.jpg"], "out/hero.glb")
+        self.assertIn("MODE=single", env)
+        self.assertIn("RESOLUTION=1536", env)
+        self.assertIn("MANUAL_FOV_DEG=40.0", env)
+        self.assertIn("PYTORCH_CUDA_ALLOC_CONF=", env)
+
+        plan = bb.build_setup_gcp_plan(project="demo-proj", engine="pixal3d")
+        self.assertEqual(plan["job_name"], "pixal3d-pro6000-job")
+        self.assertIn("pixal3d-blackwell:latest", plan["image_uri"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / "hero.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+            mpath = tdir / "meshes.json"
+            mpath.write_text(json.dumps(manifest), encoding="utf-8")
+            calls = []
+
+            def fake_run(cmd, check=False, **kwargs):
+                calls.append(cmd)
+                if cmd[:3] == ["gcloud", "storage", "cp"] and cmd[3].startswith("gs://"):
+                    Path(cmd[4]).write_bytes(b"glTF-dummy")
+
+            with patch.object(bb.subprocess, "run", side_effect=fake_run):
+                bb.main(["mesh", str(mpath), "--no-jpeg"])
+
+            exec_cmd = [c for c in calls if "execute" in c][0]
+            self.assertEqual(exec_cmd[:6], ["gcloud", "beta", "run", "jobs", "execute", "pixal3d-pro6000-job"])
+            self.assertTrue((tdir / "models" / "hero-armor.glb").exists())
+
     def test_mesh_status_and_monitor_snapshot(self) -> None:
         from unittest.mock import patch
 

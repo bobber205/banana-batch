@@ -1,9 +1,7 @@
 # Agent Notes — `banana-batch`
 
 ## GitHub Account: ALWAYS `bobber205`
-- This repo belongs to `bobber205`. ALWAYS authenticate all GitHub/git remote commands as `bobber205` using inline token auth:
-  - `GH_TOKEN="$(gh auth token --user bobber205)" gh ...`
-  - `(export GH_TOKEN="$(gh auth token --user bobber205)"; git -c credential.helper= -c url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf="https://github.com/" push origin main)`
+- This repo belongs to `bobber205`. ALWAYS use `gh-personal` (`~/.local/bin/gh-personal`, pinned to `bobber205`) for all GitHub CLI commands and `gh-personal repo clone` — NEVER run plain `gh` or `gh auth switch`. Regular `git` operations inside `~/personal/wait-projects/` automatically authenticate as `bobber205` via `~/.gitconfig-personal`.
 - Never print or log the token value, and don't change the repo's git identity.
 
 ## Core CLI Policy (Reproducibility First)

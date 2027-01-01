@@ -61,6 +61,14 @@ MESH_ENGINES: dict[str, dict] = {
         "startup_sec": 340.0,  # parallel /tmp staging (16.6 GB) + pipeline load
         "per_model_sec": {"512": 45.0, "1024_cascade": 85.0, "1536_cascade": 165.0},
     },
+    "pixal3d": {
+        "label": "Pixal3D Blackwell (0.5x RTX PRO 6000 · 48 GB VRAM)",
+        "default_job": "pixal3d-pro6000-job",
+        "gcloud_prefix": ["gcloud", "beta"],
+        "rate_per_sec": GCP_PRO6000_COST_PER_SEC,
+        "startup_sec": 540.0,  # 1-file sequential GCS staging (22 GB) + pipeline load
+        "per_model_sec": {"1024": 35.0, "1536": 50.0},
+    },
     "hunyuan3d": {
         "label": "Hunyuan3D-2.1 Blackwell (0.5x RTX PRO 6000 · 48 GB VRAM)",
         "default_job": "hunyuan3d-pro6000-job",
@@ -1067,6 +1075,8 @@ def resolve_mesh_engine(manifest: dict, cli_engine: str | None = None, cli_job: 
     job = (cli_job or manifest.get("job") or "").strip().lower()
     if "trellis-l4" in job:
         return "trellis1"
+    if "pixal" in job:
+        return "pixal3d"
     if "hunyuan" in job:
         return "hunyuan3d"
     return DEFAULT_MESH_ENGINE
@@ -1098,6 +1108,10 @@ def estimate_mesh_manifest(manifest: dict, models: list[dict], engine: str | Non
             ptype = str(entry.get("pipelineType", manifest.get("pipelineType", "1024_cascade")))
             infer_sec = eng["per_model_sec"].get(ptype, 85.0)
             mode = ptype
+        elif eng_name == "pixal3d":
+            res = str(entry.get("resolution", manifest.get("resolution", "1536")))
+            infer_sec = eng["per_model_sec"].get(res, 50.0)
+            mode = f"{res} single"
         else:
             infer_sec = eng["per_model_sec"]["default"]
             mode = "shape+pbr"
@@ -1131,6 +1145,24 @@ def build_gcp_mesh_env(
             f"DECIMATION={decimation}",
             f"TEX_SIZE={tex_size}",
             f"STEPS={steps}",
+            f"SEED={seed}",
+        ]
+        return ",".join(pairs)
+
+    if eng_name == "pixal3d":
+        res = entry.get("resolution", manifest.get("resolution", 1536))
+        decimation = entry.get("decimation", manifest.get("decimation", 300000))
+        tex_size = entry.get("textureSize", manifest.get("textureSize", 2048))
+        fov_deg = entry.get("manualFovDeg", manifest.get("manualFovDeg", 40.0))
+        pairs = [
+            "PYTORCH_CUDA_ALLOC_CONF=",
+            "MODE=single",
+            f"INPUT_REL={uploaded_rels[0]}",
+            f"OUTPUT_REL={out_rel}",
+            f"RESOLUTION={res}",
+            f"DECIMATION={decimation}",
+            f"TEX_SIZE={tex_size}",
+            f"MANUAL_FOV_DEG={fov_deg}",
             f"SEED={seed}",
         ]
         return ",".join(pairs)
@@ -2189,8 +2221,8 @@ def cmd_mesh(args: argparse.Namespace) -> None:
         for name, mode, sec, cost in est["rows"]:
             print(f"  {name:30s} {mode:16s} ~{sec:4.0f}s  ~${cost:.4f}")
         print(f"Estimated total active GPU cost: ~${est['total']:.4f}")
-        if eng_name == "trellis2":
-            print("Tip: Batch 2-5 models in one run to amortize the ~4.5 min weight staging across all models (~$0.08-$0.12/model).")
+        if eng_name in ("trellis2", "pixal3d"):
+            print("Tip: Batch 2-5 models in one run to amortize weight staging across all models (~$0.03-$0.12/model).")
         return
 
     project = (
@@ -2245,6 +2277,15 @@ def cmd_mesh(args: argparse.Namespace) -> None:
                     "steps": int(entry.get("steps", manifest.get("steps", 12))),
                 }
             )
+        elif eng_name == "pixal3d":
+            item_spec.update(
+                {
+                    "resolution": int(entry.get("resolution", manifest.get("resolution", 1536))),
+                    "decimation": int(entry.get("decimation", manifest.get("decimation", 300000))),
+                    "tex_size": int(entry.get("textureSize", manifest.get("textureSize", 2048))),
+                    "manual_fov_deg": float(entry.get("manualFovDeg", manifest.get("manualFovDeg", 40.0))),
+                }
+            )
         elif eng_name == "hunyuan3d":
             item_spec.update(
                 {
@@ -2270,6 +2311,8 @@ def cmd_mesh(args: argparse.Namespace) -> None:
         env_arg = build_gcp_mesh_env(item["entry"], manifest, item["inputs"], item["output"], engine=eng_name)
         if eng_name == "trellis2":
             mode_desc = item["pipeline_type"]
+        elif eng_name == "pixal3d":
+            mode_desc = f"{item['resolution']} single-view"
         elif eng_name == "hunyuan3d":
             mode_desc = "shape+pbr"
         else:
@@ -2282,7 +2325,7 @@ def cmd_mesh(args: argparse.Namespace) -> None:
         tmp_batch.write_text(json.dumps(batch_payload, indent=2), encoding="utf-8")
         subprocess.run(["gcloud", "storage", "cp", str(tmp_batch), f"gs://{bucket}/{batch_rel}", "--quiet"], check=True)
         tmp_batch.unlink(missing_ok=True)
-        env_prefix = "PYTORCH_CUDA_ALLOC_CONF=," if eng_name in ("trellis2", "hunyuan3d") else ""
+        env_prefix = "PYTORCH_CUDA_ALLOC_CONF=," if eng_name in ("trellis2", "pixal3d", "hunyuan3d") else ""
         env_arg = f"{env_prefix}BATCH_JSON_REL={batch_rel}"
         print(f"[mesh] Running {len(prepared)} models in 1 batched {eng_name} job on {job} ({region})...")
 
@@ -2305,7 +2348,7 @@ def cmd_mesh(args: argparse.Namespace) -> None:
     elapsed = time.monotonic() - t0
     total_cost = elapsed * eng["rate_per_sec"]
 
-    jpeg_pack = (not args.no_jpeg) and bool(manifest.get("jpegTextures", eng_name == "trellis2"))
+    jpeg_pack = (not args.no_jpeg) and bool(manifest.get("jpegTextures", eng_name in ("trellis2", "pixal3d")))
     jpeg_quality = int(manifest.get("jpegQuality", 92))
 
     for item in prepared:
@@ -2504,6 +2547,24 @@ GCP_ENGINE_SETUP_SPECS: dict[str, dict] = {
         "hf_repos": [
             {"repo_id": "microsoft/TRELLIS.2-4B", "ignore_patterns": ["*shape_enc_*", "*tex_enc_*"]},
             {"repo_id": "microsoft/TRELLIS-image-large", "allow_patterns": ["*ss_dec_conv3d_16l8_fp16*"]},
+            {"repo_id": "ZhengPeng7/BiRefNet"},
+            {"repo_id": "facebook/dinov3-vitl16-pretrain-lvd1689m"},
+        ],
+    },
+    "pixal3d": {
+        "dir_name": "pixal3d-job",
+        "image_name": "pixal3d-blackwell",
+        "script_gcs_name": "run_pixal3d.py",
+        "job_name": "pixal3d-pro6000-job",
+        "gcloud_prefix": ["gcloud", "beta"],
+        "gpu_type": "nvidia-rtx-pro-6000",
+        "gpu_count": "0.5",
+        "cpu": "10",
+        "memory": "40Gi",
+        "timeout": "1800s",
+        "extra_env": "PYTORCH_CUDA_ALLOC_CONF=",
+        "requires_hf_login": True,
+        "hf_repos": [
             {"repo_id": "ZhengPeng7/BiRefNet"},
             {"repo_id": "facebook/dinov3-vitl16-pretrain-lvd1689m"},
         ],

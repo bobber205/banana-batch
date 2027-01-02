@@ -1,0 +1,1235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>2025–2027 AI 2D &amp; 3D Game Asset Landscape Report</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-light: #f6f8fb;
+      --bg-dark: #0b0f17;
+      --surface-light: #ffffff;
+      --surface-dark: #131926;
+      --surface-alt-light: #eef2f8;
+      --surface-alt-dark: #1a2233;
+      --border-light: #d7e0ec;
+      --border-dark: #28344c;
+      --text-light: #111827;
+      --text-dark: #e6edf7;
+      --muted-light: #4b5563;
+      --muted-dark: #94a3b8;
+      --accent-light: #2563eb;
+      --accent-dark: #60a5fa;
+      --accent-soft-light: #dbeafe;
+      --accent-soft-dark: #172554;
+      --ok-light: #15803d;
+      --ok-dark: #4ade80;
+      --ok-bg-light: #dcfce7;
+      --ok-bg-dark: #0f2e1f;
+      --warn-light: #b45309;
+      --warn-dark: #fbbf24;
+      --warn-bg-light: #fef3c7;
+      --warn-bg-dark: #33240c;
+      --bad-light: #b91c1c;
+      --bad-dark: #f87171;
+      --bad-bg-light: #fee2e2;
+      --bad-bg-dark: #3a1519;
+      --purple-light: #6d28d9;
+      --purple-dark: #c084fc;
+      --purple-bg-light: #ede9fe;
+      --purple-bg-dark: #26183d;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --accent-soft: var(--accent-soft-light);
+      --ok: var(--ok-light);
+      --ok-bg: var(--ok-bg-light);
+      --warn: var(--warn-light);
+      --warn-bg: var(--warn-bg-light);
+      --bad: var(--bad-light);
+      --bad-bg: var(--bad-bg-light);
+      --purple: var(--purple-light);
+      --purple-bg: var(--purple-bg-light);
+      --scrollbar-track: #e5ebf3;
+      --scrollbar-thumb: #94a3b8;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --accent-soft: var(--accent-soft-dark);
+        --ok: var(--ok-dark);
+        --ok-bg: var(--ok-bg-dark);
+        --warn: var(--warn-dark);
+        --warn-bg: var(--warn-bg-dark);
+        --bad: var(--bad-dark);
+        --bad-bg: var(--bad-bg-dark);
+        --purple: var(--purple-dark);
+        --purple-bg: var(--purple-bg-dark);
+        --scrollbar-track: #131926;
+        --scrollbar-thumb: #475569;
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --ok-bg: light-dark(var(--ok-bg-light), var(--ok-bg-dark));
+        --warn: light-dark(var(--warn-light), var(--warn-dark));
+        --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
+        --bad: light-dark(var(--bad-light), var(--bad-dark));
+        --bad-bg: light-dark(var(--bad-bg-light), var(--bad-bg-dark));
+        --purple: light-dark(var(--purple-light), var(--purple-dark));
+        --purple-bg: light-dark(var(--purple-bg-light), var(--purple-bg-dark));
+        --scrollbar-track: light-dark(#e5ebf3, #131926);
+        --scrollbar-thumb: light-dark(#64748b, #64748b);
+      }
+    }
+
+    :root[data-theme="dark"] { color-scheme: dark; }
+    :root[data-theme="light"] { color-scheme: light; }
+
+    * { box-sizing: border-box; }
+
+    html {
+      accent-color: var(--accent);
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+
+    body {
+      margin: 0;
+      padding: clamp(1rem, 2.5vw, 2.25rem);
+      max-inline-size: 1320px;
+      margin-inline: auto;
+    }
+
+    header.hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: clamp(1.25rem, 3vw, 2rem);
+      margin-block-end: 1.5rem;
+    }
+
+    .hero-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 1rem;
+    }
+
+    .eyebrow {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-weight: 700;
+      color: var(--accent);
+      margin: 0 0 0.35rem;
+    }
+
+    h1 {
+      margin: 0 0 0.5rem;
+      font-size: clamp(1.5rem, 3vw, 2.2rem);
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      max-inline-size: 74ch;
+      font-size: 0.98rem;
+    }
+
+    .theme-btn {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.5rem 0.85rem;
+      font: inherit;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .theme-btn:hover { border-color: var(--accent); }
+
+    .callout {
+      margin-block-start: 1.25rem;
+      padding: 1rem 1.15rem;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      border-inline-start: 4px solid var(--accent);
+      background: var(--surface-alt);
+      font-size: 0.94rem;
+    }
+
+    .callout.warn {
+      border-inline-start-color: var(--bad);
+      background: var(--bad-bg);
+    }
+
+    .callout strong { color: var(--text); }
+
+    /* Tabs */
+    .tabs-bar {
+      display: flex;
+      overflow-x: auto;
+      gap: 0.25rem;
+      border-block-end: 1px solid var(--border);
+      margin-block-end: 1.25rem;
+      scroll-snap-type: inline proximity;
+    }
+
+    [role="tab"] {
+      flex: none;
+      position: relative;
+      background: transparent;
+      color: var(--muted);
+      border: 0;
+      padding: 0.8rem 1.1rem;
+      font: inherit;
+      font-size: 0.94rem;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      scroll-snap-align: start;
+    }
+
+    [role="tab"]:hover { color: var(--text); }
+
+    [role="tab"][aria-selected="true"] {
+      color: var(--accent);
+    }
+
+    [role="tab"][aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0 0;
+      border-block-end: 3px solid var(--accent);
+    }
+
+    .panel-inner {
+      display: grid;
+      gap: 1.5rem;
+    }
+
+    /* Filter Bar */
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.8rem 1rem;
+    }
+
+    .filter-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .filter-label {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--muted);
+      margin-inline-end: 0.25rem;
+    }
+
+    .pill {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.35rem 0.8rem;
+      font: inherit;
+      font-size: 0.83rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .pill[aria-pressed="true"] {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+
+    .search-input {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.42rem 0.75rem;
+      font: inherit;
+      font-size: 0.88rem;
+      min-inline-size: min(260px, 100%);
+    }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem;
+    }
+
+    .card h2 {
+      margin: 0 0 0.35rem;
+      font-size: 1.2rem;
+    }
+
+    .card h3 {
+      margin: 0 0 0.4rem;
+      font-size: 1.02rem;
+    }
+
+    .card-desc {
+      margin: 0 0 1rem;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+      gap: 1rem;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 1rem;
+    }
+
+    .mini-card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem;
+    }
+
+    .mini-card .kpi {
+      font-size: 1.35rem;
+      font-weight: 800;
+      color: var(--accent);
+      margin-block: 0.2rem 0.4rem;
+    }
+
+    .mini-card p {
+      margin: 0;
+      font-size: 0.89rem;
+      color: var(--muted);
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 0.16rem 0.5rem;
+      border-radius: 999px;
+      white-space: nowrap;
+      vertical-align: middle;
+    }
+
+    .b-ok { background: var(--ok-bg); color: var(--ok); }
+    .b-api { background: var(--accent-soft); color: var(--accent); }
+    .b-warn { background: var(--warn-bg); color: var(--warn); }
+    .b-bad { background: var(--bad-bg); color: var(--bad); }
+    .b-purple { background: var(--purple-bg); color: var(--purple); }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.84em;
+      background: var(--surface-alt);
+      padding: 0.12em 0.36em;
+      border-radius: 6px;
+    }
+
+    /* Responsive Tables */
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: min(620px, 75vh);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      container-type: inline-size;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.89rem;
+    }
+
+    caption {
+      text-align: left;
+      font-weight: 700;
+      padding: 0.75rem 1rem;
+      background: var(--surface-alt);
+      border-block-end: 1px solid var(--border);
+      font-size: 0.92rem;
+    }
+
+    thead {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 2;
+    }
+
+    thead th {
+      background: var(--surface-alt);
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      text-align: left;
+      padding: 0.7rem 0.85rem;
+      border-block-end: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    tbody th, tbody td {
+      padding: 0.75rem 0.85rem;
+      border-block-end: 1px solid var(--border);
+      vertical-align: top;
+      text-align: left;
+    }
+
+    tbody th {
+      position: sticky;
+      inset-inline-start: 0;
+      z-index: 1;
+      background: var(--surface);
+      font-weight: 700;
+      min-inline-size: 170px;
+    }
+
+    tbody tr:last-child th,
+    tbody tr:last-child td {
+      border-block-end: 0;
+    }
+
+    tbody tr:hover td,
+    tbody tr:hover th {
+      background: var(--surface-alt);
+    }
+
+    tr.filtered-out { display: none !important; }
+
+    @container (width < 680px) {
+      .table-wrapper { max-block-size: none; border: 0; }
+      table, thead, tbody, tr, th, td { display: block; }
+      thead { display: none; }
+      tbody tr {
+        margin-block-end: 0.9rem;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+        background: var(--surface);
+      }
+      tbody th {
+        position: static;
+        background: var(--surface-alt);
+        border-block-end: 1px solid var(--border);
+      }
+      tbody td {
+        border-block-end: 1px solid var(--border);
+      }
+      tbody td::before {
+        content: attr(data-label) ": ";
+        font-weight: 700;
+        color: var(--muted);
+      }
+    }
+
+    /* Calculator */
+    .calc-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 1rem;
+      margin-block-end: 1.25rem;
+    }
+
+    .calc-field label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.86rem;
+      font-weight: 600;
+      margin-block-end: 0.35rem;
+    }
+
+    .calc-field input[type="range"] {
+      width: 100%;
+    }
+
+    .calc-results {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 1rem;
+    }
+
+    .roadmap-list {
+      display: grid;
+      gap: 0.85rem;
+      counter-reset: step;
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+
+    .roadmap-list li {
+      counter-increment: step;
+      position: relative;
+      padding: 1rem 1.1rem 1rem 3.3rem;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .roadmap-list li::before {
+      content: counter(step);
+      position: absolute;
+      inset-inline-start: 1rem;
+      inset-block-start: 1rem;
+      inline-size: 1.7rem;
+      block-size: 1.7rem;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 0.86rem;
+      display: grid;
+      place-items: center;
+    }
+
+    footer {
+      margin-block-start: 2rem;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="hero-top">
+      <div>
+        <p class="eyebrow">2025–2027 Research Brief · Cloud-Only Unconstrained Edition</p>
+        <h1>AI 2D &amp; 3D Game Asset Landscape Report</h1>
+        <p class="subtitle">Full comparison of best-in-class commercial APIs vs. self-hosted open-weight models on big cloud GPUs (96 GB RTX PRO 6000, H100, H200, B200) for indie game production — no local Mac limits.</p>
+      </div>
+      <button type="button" class="theme-btn" id="themeToggle">Toggle Light / Dark</button>
+    </div>
+    <div class="callout">
+      <strong>Executive Takeaway:</strong> The strongest 2027 indie asset pipeline is <strong>hybrid</strong> — use <strong>Commercial APIs</strong> where closed models clearly win (<em>native quad topology + one-call rigging</em>, <em>native SVG UI/icons</em>, <em>animated pixel sprite sheets</em>, and <em>10-ref hero concept art</em>), and <strong>96 GB RTX PRO 6000 / H100 / H200 Open Weights</strong> for <em>style-locked LoRAs</em>, <em>part decomposition</em>, and <em>high-volume batches at $0.002–$0.08/asset</em>.
+    </div>
+  </header>
+
+  <div class="tabs-bar" role="tablist" aria-label="Report sections">
+    <button type="button" role="tab" id="tab-overview" aria-selected="true">Overview &amp; Hybrid Stack</button>
+    <button type="button" role="tab" id="tab-3d" aria-selected="false">3D Models &amp; Workflows</button>
+    <button type="button" role="tab" id="tab-2d" aria-selected="false">2D Art Alternatives</button>
+    <button type="button" role="tab" id="tab-gpus" aria-selected="false">Cloud GPUs &amp; Cost Estimator</button>
+    <button type="button" role="tab" id="tab-roadmap" aria-selected="false">Top 5 Upgrades</button>
+  </div>
+
+  <!-- TAB 1: OVERVIEW -->
+  <section role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" tabindex="0">
+    <div class="panel-inner">
+      <div class="grid-3">
+        <div class="mini-card">
+          <span class="badge b-api">3D Hero &amp; Rigging</span>
+          <div class="kpi">$0.40–$0.65 / hero</div>
+          <h3>Tripo3D v3.1 &amp; Meshy 7.5</h3>
+          <p>Commercial APIs currently beat open weights on <strong>native quad-dominant topology</strong> and one-call multi-creature rigging + animation.</p>
+        </div>
+        <div class="mini-card">
+          <span class="badge b-ok">2D Nano Banana Rivals</span>
+          <div class="kpi">$0.02–$0.08 / img</div>
+          <h3>Seedream 5.5 + FLUX.2 Pro + Recraft</h3>
+          <p>Seedream 5.5 brings 10-ref character locks &amp; native RGBA transparency; Recraft V4.1 outputs clean editable <strong>SVG</strong> for UI/HUD.</p>
+        </div>
+        <div class="mini-card">
+          <span class="badge b-purple">Big-Iron Open Weights</span>
+          <div class="kpi">$0.002–$0.08 / asset</div>
+          <h3>96 GB RTX PRO 6000 / H200</h3>
+          <p>Keep full BF16 Qwen-Image + MV-Adapter + TRELLIS.2 1536³ + Make-It-Animatable hot in VRAM with zero swapping (~$1.40–$3.39/hr).</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Recommended Hybrid Game Production Architecture</h2>
+        <p class="card-desc">Where each tool wins without forcing one hammer onto every asset type.</p>
+        <div class="grid-2">
+          <div class="mini-card">
+            <h3>Hero Characters (Space-Hunter, Kids, Bosses)</h3>
+            <p><strong>2D Concept:</strong> Seedream 5.0/5.5 or FLUX.2 Max (or Nano Banana)<br>
+            <strong>3D Mesh:</strong> Tripo3D v3.1 (Quad Mesh + 8K PBR) OR TRELLIS.2 1536 / Pixal3D Single 1536<br>
+            <strong>Rigging:</strong> Make-It-Animatable (MIT, &lt;1s humanoids) or Tripo Rig v3.0 ($0.25, 7+ creature types)<br>
+            <strong>Polish:</strong> Cascadeur Python API (physics anim) + Blender OpenCV QA</p>
+          </div>
+          <div class="mini-card">
+            <h3>Modular Props, Gear &amp; Environment Batches</h3>
+            <p><strong>2D Batch:</strong> Z-Image-Turbo / Qwen-Image-2512 BF16 (Apache 2.0, ~$0.002–$0.01/img)<br>
+            <strong>3D Parts:</strong> Direct3D-S2 1024³ + PartCrafter / HoloPart (MIT swappable parts)<br>
+            <strong>Style Lock:</strong> MV-Adapter (Apache 2.0 shared SDXL LoRA) + MaterialAnything (de-lighting)<br>
+            <strong>UI / Pixel Art:</strong> Recraft V4.1 SVG (UI/icons) + PixelLab / Retro Diffusion (animated sprites)</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <strong>Commercial License Traps to Avoid:</strong> <code>FLUX.1-dev</code>, <code>FLUX.1-Kontext-dev</code>, <code>FLUX.2-dev</code>, <code>Qwen-Image-2.1</code>, <code>NoobAI-XL</code>, and <code>PartPacker</code> are all <strong>Non-Commercial</strong>. For shipping commercial games, use <strong>Apache 2.0 / MIT</strong> open weights (<code>Qwen-Image-2512</code>, <code>Qwen-Image-Edit-2511</code>, <code>Z-Image</code>, <code>Chroma1-HD</code>, <code>MV-Adapter</code>, <code>Era3D</code>, <code>TRELLIS.2</code>, <code>Direct3D-S2</code>, <code>Make-It-Animatable</code>, <code>SkinTokens</code>, <code>PartCrafter</code>, <code>HoloPart</code>) or paid commercial APIs.
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: 3D MODELS -->
+  <section role="tabpanel" id="panel-3d" aria-labelledby="tab-3d" hidden="until-found">
+    <div class="panel-inner">
+      <div class="filter-bar" data-scope="panel-3d">
+        <div class="filter-group">
+          <span class="filter-label">Filter 3D:</span>
+          <button type="button" class="pill" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="pill" data-filter="commercial-ok" aria-pressed="false">Commercial-Safe Only</button>
+          <button type="button" class="pill" data-filter="api" aria-pressed="false">Commercial APIs</button>
+          <button type="button" class="pill" data-filter="open" aria-pressed="false">Open Weights</button>
+        </div>
+        <input type="search" class="search-input" placeholder="Search 3D models, rigging, retopo..." aria-label="Search 3D models">
+      </div>
+
+      <div class="card">
+        <h2>Best-in-Class Commercial 3D APIs</h2>
+        <p class="card-desc">Currently lead open weights on native quad-dominant topology and one-call multi-creature rigging.</p>
+        <div tabindex="0" role="region" aria-labelledby="cap-3d-api" class="table-wrapper">
+          <table>
+            <caption id="cap-3d-api">Commercial 3D Generation &amp; Rigging APIs</caption>
+            <thead>
+              <tr>
+                <th>Platform &amp; Tier</th>
+                <th>Cost / Asset</th>
+                <th>Topology &amp; Geometry</th>
+                <th>PBR Texturing</th>
+                <th>Auto-Rigging</th>
+                <th>Best Role</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-kind="api" data-comm="yes">
+                <th>Tripo3D<br><span class="badge b-api">v3.1 / H3.5 / Ultra</span></th>
+                <td data-label="Cost">$0.36–$0.40 tex<br>+$0.05 Quad<br>+$0.25 Rig v3.0<br>+$0.10/anim</td>
+                <td data-label="Topology">Explicit <strong>Quad Mesh</strong> add-on + SmartMesh part splitting</td>
+                <td data-label="PBR">Up to <strong>8K PBR</strong>; crisp metal/roughness</td>
+                <td data-label="Rigging"><strong>#1 API rigger</strong>: 7+ creature types + anim retarget</td>
+                <td data-label="Best Role">All-in-one hero characters &amp; rigged creatures</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>Meshy<br><span class="badge b-api">Meshy-7.5 / T3</span></th>
+                <td data-label="Cost">$0.36–$0.54 tex<br>+$0.09 Auto-Rig<br>+$0.054 anim</td>
+                <td data-label="Topology"><strong>T3 Preview</strong> native quads; 7.5 paired high + baked <strong>Low-Poly</strong></td>
+                <td data-label="PBR"><strong>Gold standard</strong> standalone AI re-texturing</td>
+                <td data-label="Rigging">Biped + quadruped Auto-Rig API (+$0.09)</td>
+                <td data-label="Best Role">Props, low-poly baked assets &amp; re-texturing</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>Hyper3D Rodin<br><span class="badge b-api">Gen-2 / Gen-2.5</span></th>
+                <td data-label="Cost">$0.25–$1.21+ (tier/res)</td>
+                <td data-label="Topology"><strong>Highest raw micro-detail</strong>; part-splitting; up to 200k faces</td>
+                <td data-label="PBR">Strong multi-view consistency</td>
+                <td data-label="Rigging">DCC bridges; weaker headless rig API</td>
+                <td data-label="Best Role">Complex hard-surface hero armor &amp; sculpts</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>Tencent Hunyuan3D<br><span class="badge b-api">3.0 / 3.6 Pro API</span></th>
+                <td data-label="Cost">~$0.30–$0.50 tex (Tencent / Fal)</td>
+                <td data-label="Topology"><strong>Quad-dominant</strong> (~50k avg), up to 2M Pro, native part splitting</td>
+                <td data-label="PBR"><strong>4K PBR</strong> in ~90s</td>
+                <td data-label="Rigging">External / Blender bridge</td>
+                <td data-label="Best Role">Closed Hunyuan3D-3.0+ quad &amp; part weights</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>Sloyd<br><span class="badge b-api">Parametric + AI</span></th>
+                <td data-label="Cost">~$0.013/cr (Plus $15/mo)</td>
+                <td data-label="Topology">Fast async REST API with quad topology</td>
+                <td data-label="PBR">Clean game-ready UVs</td>
+                <td data-label="Rigging">Built-in on Plus/Pro</td>
+                <td data-label="Best Role">Parametric environment props &amp; kitbashing</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Open-Weight 3D Generators, Parts, PBR, Retopo &amp; Auto-Rigging</h2>
+        <p class="card-desc">Unlocked at full speed &amp; zero swapping on 96 GB RTX PRO 6000, H100, or H200 (~$0.05–$0.10/asset).</p>
+        <div tabindex="0" role="region" aria-labelledby="cap-3d-open" class="table-wrapper">
+          <table>
+            <caption id="cap-3d-open">Open-Weight 3D Ecosystem Beyond TRELLIS.2 &amp; Pixal3D</caption>
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Category</th>
+                <th>VRAM</th>
+                <th>License</th>
+                <th>Why It Matters</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-kind="open" data-comm="yes">
+                <th>Make-It-Animatable<br><code>jasongzy/Make-It-Animatable</code></th>
+                <td data-label="Category">Humanoid Auto-Rig</td>
+                <td data-label="VRAM">≤16 GB</td>
+                <td data-label="License"><span class="badge b-ok">MIT / Apache 2.0</span></td>
+                <td data-label="Why"><strong>#1 open humanoid rigger:</strong> &lt;1s Mixamo-ready skeleton + weights for armored characters &amp; stylized kids.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>SkinTokens &amp; UniRig<br><code>VAST-AI-Research/SkinTokens</code></th>
+                <td data-label="Category">Universal Auto-Rig</td>
+                <td data-label="VRAM">8–16 GB</td>
+                <td data-label="License"><span class="badge b-ok">MIT</span></td>
+                <td data-label="Why">Rig anything (humanoids, creatures, mechs) with RL-refined skinning tokens and cleaner limb boundaries.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>Puppeteer<br><code>Seed3D/Puppeteer</code></th>
+                <td data-label="Category">Rig + AI Motion</td>
+                <td data-label="VRAM">16–24 GB</td>
+                <td data-label="License"><span class="badge b-ok">Apache 2.0</span></td>
+                <td data-label="Why">End-to-end rigging + differentiable physics/motion generation on H100/H200.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>PartCrafter + HoloPart<br><code>wgsxm/PartCrafter</code> / <code>HoloPart</code></th>
+                <td data-label="Category">Part Decomposition</td>
+                <td data-label="VRAM">4–12 GB</td>
+                <td data-label="License"><span class="badge b-ok">MIT</span></td>
+                <td data-label="Why">Splits or generates <strong>separate watertight semantic parts</strong> (helmets, weapons, jetpacks, destructibles).</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>MV-Adapter<br><code>huanngzh/MV-Adapter</code></th>
+                <td data-label="Category">Style-Locked PBR</td>
+                <td data-label="VRAM">12–16 GB</td>
+                <td data-label="License"><span class="badge b-ok">Apache 2.0</span></td>
+                <td data-label="Why">Applies a <strong>shared SDXL game-style LoRA</strong> across any 3D mesh for cohesive art direction.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>Direct3D-S2<br><code>DreamTechAI/Direct3D-S2</code></th>
+                <td data-label="Category">1024³ Geometry</td>
+                <td data-label="VRAM">24 GB</td>
+                <td data-label="License"><span class="badge b-ok">MIT</span></td>
+                <td data-label="Why">Sparse SDF DiT with crisp hard-surface edges; geometry-only (pair with MV-Adapter).</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>Hi3DGen<br><code>bytedance/Hi3DGen</code></th>
+                <td data-label="Category">High-Freq Relief</td>
+                <td data-label="VRAM">12–16 GB</td>
+                <td data-label="License"><span class="badge b-ok">MIT (core)</span></td>
+                <td data-label="Why">2D → high-frequency normal maps → 3D geometry; great for bevels, cloth folds, and carvings.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>Step1X-3D<br><code>stepfun-ai/Step1X-3D</code></th>
+                <td data-label="Category">Full Open 3D</td>
+                <td data-label="VRAM">24–32 GB</td>
+                <td data-label="License"><span class="badge b-ok">Apache 2.0</span></td>
+                <td data-label="Why">Full geometry + texture pipeline without Hunyuan3D's regional license terms.</td>
+              </tr>
+              <tr data-kind="open" data-comm="no">
+                <th>MaterialAnything<br><code>3DTopia/MaterialAnything</code></th>
+                <td data-label="Category">De-Lighting PBR</td>
+                <td data-label="VRAM">16–24 GB</td>
+                <td data-label="License"><span class="badge b-warn">Research / Check</span></td>
+                <td data-label="Why">Strips baked shadows from AI albedo maps into clean relightable PBR maps.</td>
+              </tr>
+              <tr data-kind="open" data-comm="no">
+                <th>TreeMeshGPT / DeepMesh-v2<br><code>sail-sg/TreeMeshGPT</code></th>
+                <td data-label="Category">Neural Retopo</td>
+                <td data-label="VRAM">16–24 GB</td>
+                <td data-label="License"><span class="badge b-warn">Research / Check</span></td>
+                <td data-label="Why">Clean 5.5k–12k tri artist-style meshes for low-poly WebGL props (keep QuadriFlow/Tripo for characters).</td>
+              </tr>
+              <tr data-kind="open" data-comm="no">
+                <th>UltraShape-1.0<br><code>PKU-YuanGroup/UltraShape-1.0</code></th>
+                <td data-label="Category">Geometry Refiner</td>
+                <td data-label="VRAM">16–24 GB</td>
+                <td data-label="License"><span class="badge b-warn">Research / Check</span></td>
+                <td data-label="Why">Coarse-to-fine voxel refiner that plugs directly after TRELLIS.2 / Hunyuan3D.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Studio-Grade Headless Post-Processing Tools</h2>
+        <div class="grid-3">
+          <div class="mini-card">
+            <h3>RizomUV (Headless CLI)</h3>
+            <p>Embedded Lua &amp; Python <code>RizomUVLink</code> for vastly cleaner UV islands &amp; texel-density packing than Blender Smart UV.</p>
+          </div>
+          <div class="mini-card">
+            <h3>Simplygon SDK / CLI</h3>
+            <p>Automated multi-LOD generation, mesh reduction, and material baking designed specifically for CI/CD asset pipelines.</p>
+          </div>
+          <div class="mini-card">
+            <h3>Cascadeur (Python API + MCP)</h3>
+            <p>AI physics-based animation tool that turns raw Mixamo/auto-rigged clips into weighty, believable game motion.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: 2D MODELS -->
+  <section role="tabpanel" id="panel-2d" aria-labelledby="tab-2d" hidden="until-found">
+    <div class="panel-inner">
+      <div class="filter-bar" data-scope="panel-2d">
+        <div class="filter-group">
+          <span class="filter-label">Filter 2D:</span>
+          <button type="button" class="pill" data-filter="all" aria-pressed="true">All</button>
+          <button type="button" class="pill" data-filter="commercial-ok" aria-pressed="false">Commercial-Safe Only</button>
+          <button type="button" class="pill" data-filter="api" aria-pressed="false">Commercial APIs</button>
+          <button type="button" class="pill" data-filter="open" aria-pressed="false">Open Weights</button>
+        </div>
+        <input type="search" class="search-input" placeholder="Search 2D models, SVG, pixel art..." aria-label="Search 2D models">
+      </div>
+
+      <div class="card">
+        <h2>Commercial 2D APIs (Alternatives &amp; Complements to Nano Banana)</h2>
+        <p class="card-desc">Baseline reference: Nano Banana Batch API ≈ $0.03–$0.07/image.</p>
+        <div tabindex="0" role="region" aria-labelledby="cap-2d-api" class="table-wrapper">
+          <table>
+            <caption id="cap-2d-api">Top Commercial 2D Art &amp; Sprite APIs</caption>
+            <thead>
+              <tr>
+                <th>Provider &amp; Model</th>
+                <th>Cost / Image</th>
+                <th>Standout Game-Dev Strengths</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-kind="api" data-comm="yes">
+                <th>ByteDance Seedream<br><span class="badge b-api">5.0 Pro / 5.5</span></th>
+                <td data-label="Cost"><strong>V5.5: $0.02–$0.04</strong><br>V5.0 Pro: $0.04–$0.09 (4K: $0.135)</td>
+                <td data-label="Strengths"><strong>#1 Nano Banana rival:</strong> up to <strong>10 reference images</strong> for character consistency, 4K output, and <strong>native RGBA transparency</strong> (V5.5).</td>
+                <td data-label="Notes">Serverless via fal.ai / Replicate / BytePlus.</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>BFL FLUX.2 Pro / Max<br><span class="badge b-api">flux-2-pro / max / kontext</span></th>
+                <td data-label="Cost">Pro: ~$0.03<br>Kontext Pro: ~$0.04<br>Max: $0.07–$0.16</td>
+                <td data-label="Strengths">Commercial-licensed 32B+ flagship photorealism, crisp PBR materials, and multi-ref editing up to 4K.</td>
+                <td data-label="Notes">Bypasses <code>FLUX.2-dev</code> Non-Commercial restriction.</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>Recraft V4 / V4.1<br><span class="badge b-api">Raster + Native SVG</span></th>
+                <td data-label="Cost">Flash: $0.007<br>Raster: $0.035–$0.04<br><strong>SVG: $0.05–$0.08</strong></td>
+                <td data-label="Strengths"><strong>Unmatched for Game UI, HUD, Icons &amp; Logos:</strong> clean editable <strong>native SVG</strong> + 10-ref <code>V4 Styles</code> locks.</td>
+                <td data-label="Notes">Full commercial asset ownership.</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>OpenAI GPT Image 2 / 2.6<br><span class="badge b-api">Replaces 1 / 1.5</span></th>
+                <td data-label="Cost">Draft: $0.005–$0.01<br>Med: $0.03–$0.05<br>High: $0.08–$0.21+</td>
+                <td data-label="Strengths">Best complex prompt reasoning, multi-character compositions, and conversational edits (50% off Batch).</td>
+                <td data-label="Notes">Token-billed; <code>gpt-image-1.5</code> retired late 2026.</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>Ideogram 3.0 / 4.x<br><span class="badge b-api">Typography Leader</span></th>
+                <td data-label="Cost">$0.03 (Turbo) – $0.10 (Quality)</td>
+                <td data-label="Strengths">Industry-leading <strong>title screens, posters, card layouts, and in-world signage</strong>.</td>
+                <td data-label="Notes">Pay-as-you-go API or fal.ai.</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>PixelLab API &amp; MCP<br><span class="badge b-api">Animated Sprites</span></th>
+                <td data-label="Cost">Static: $0.01–$0.02<br><strong>Anim sheet: $0.018–$0.079</strong></td>
+                <td data-label="Strengths"><strong>#1 animated pixel-art sprite-sheet API</strong> (skeleton-driven walk/attack cycles, 4/8-dir rotations).</td>
+                <td data-label="Notes">Dev tier (~$12+/mo) + metered calls.</td>
+              </tr>
+              <tr data-kind="api" data-comm="yes">
+                <th>Retro Diffusion API<br><span class="badge b-api">Grid-Locked Pixel</span></th>
+                <td data-label="Cost">Lite: $0.03–$0.05<br>Core: ~$0.10</td>
+                <td data-label="Strengths">Native pixel-grid alignment, palette locking, tilesets, and isometric pixel assets + MCP server.</td>
+                <td data-label="Notes">Closed-weight API (or $65 Aseprite plugin).</td>
+              </tr>
+              <tr data-kind="api" data-comm="no">
+                <th>Midjourney V7<br><span class="badge b-warn">No Official API</span></th>
+                <td data-label="Cost">$10–$120/mo sub (~$0.04–$0.08 wrapper)</td>
+                <td data-label="Strengths">Elite painterly concept &amp; moodboard flair.</td>
+                <td data-label="Notes">No official REST API; 3rd-party wrappers carry ToS risk.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Self-Hosted Open-Weight 2D Models on Big Cloud GPUs (Full BF16)</h2>
+        <p class="card-desc">Run unquantized on 96 GB RTX PRO 6000 / H100 / H200 for custom LoRAs, ControlNet A-poses, and 5x–20x lower batch cost.</p>
+        <div tabindex="0" role="region" aria-labelledby="cap-2d-open" class="table-wrapper">
+          <table>
+            <caption id="cap-2d-open">Open-Weight 2D Models (Full Precision Cloud Hosting)</caption>
+            <thead>
+              <tr>
+                <th>Model &amp; HF ID</th>
+                <th>VRAM (BF16)</th>
+                <th>Est. Cost / Img</th>
+                <th>License</th>
+                <th>Best Role</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-kind="open" data-comm="yes">
+                <th>Qwen-Image-2512<br><code>Qwen/Qwen-Image-2512</code></th>
+                <td data-label="VRAM">~45 GB (96 GB PRO 6000 / H100)</td>
+                <td data-label="Cost">$0.005–$0.015</td>
+                <td data-label="License"><span class="badge b-ok">Apache 2.0</span></td>
+                <td data-label="Best Role"><strong>#1 commercial-safe open generalist</strong> — crisp textures &amp; typography at full BF16.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>Qwen-Image-Edit-2511<br><code>Qwen/Qwen-Image-Edit-2511</code></th>
+                <td data-label="VRAM">~45 GB (96 GB PRO 6000 / H100)</td>
+                <td data-label="Cost">$0.005–$0.015</td>
+                <td data-label="License"><span class="badge b-ok">Apache 2.0</span></td>
+                <td data-label="Best Role"><strong>#1 open character consistency &amp; editing</strong> (supports novel-view turnaround LoRAs).</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>Z-Image-Turbo / Base<br><code>Tongyi-MAI/Z-Image-Turbo</code></th>
+                <td data-label="VRAM">~16 GB (batch 4–8× on 96 GB)</td>
+                <td data-label="Cost"><strong>$0.001–$0.003</strong></td>
+                <td data-label="License"><span class="badge b-ok">Apache 2.0</span></td>
+                <td data-label="Best Role">Blazing bulk prop/icon sweeper; Base supports ControlNet &amp; custom game-style LoRAs.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>MV-Adapter + Era3D<br><code>huanngzh/mv-adapter</code> / <code>Era3D</code></th>
+                <td data-label="VRAM">~16–20 GB</td>
+                <td data-label="Cost">$0.005–$0.010 / 6-view</td>
+                <td data-label="License"><span class="badge b-ok">Apache 2.0</span></td>
+                <td data-label="Best Role"><strong>Geometrically locked 6-view 3D turnarounds (+ normals)</strong> — fixes uncalibrated 2D turnarounds.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>Chroma1-HD<br><code>lodestones/Chroma1-HD</code></th>
+                <td data-label="VRAM">~22 GB</td>
+                <td data-label="Cost">$0.003–$0.006</td>
+                <td data-label="License"><span class="badge b-ok">Apache 2.0</span></td>
+                <td data-label="Best Role">Commercial-safe stylized / anime / illustration FLUX-arch base with ControlNet &amp; LoRAs.</td>
+              </tr>
+              <tr data-kind="open" data-comm="yes">
+                <th>HiDream-I1-Full<br><code>HiDream-ai/HiDream-I1-Full</code></th>
+                <td data-label="VRAM">~40 GB</td>
+                <td data-label="Cost">$0.007–$0.014</td>
+                <td data-label="License"><span class="badge b-ok">MIT weights</span></td>
+                <td data-label="Best Role">17B sparse DiT; strong painterly/artistic range at full precision.</td>
+              </tr>
+              <tr data-kind="open" data-comm="no">
+                <th>FLUX.2 [dev]<br><code>black-forest-labs/FLUX.2-dev</code></th>
+                <td data-label="VRAM">~70 GB BF16 / 24–36 GB NVFP4</td>
+                <td data-label="Cost">$0.004–$0.009</td>
+                <td data-label="License"><span class="badge b-bad">Non-Commercial</span></td>
+                <td data-label="Best Role">R&amp;D / personal LoRA training only; use FLUX.2 Pro/Max API for commercial games.</td>
+              </tr>
+              <tr data-kind="open" data-comm="no">
+                <th>Qwen-Image-2.1<br><code>Qwen/Qwen-Image-2.1</code></th>
+                <td data-label="VRAM">~46 GB peak</td>
+                <td data-label="Cost">$0.006–$0.012</td>
+                <td data-label="License"><span class="badge b-bad">Non-Commercial</span></td>
+                <td data-label="Best Role">Native RGBA + 10-ref editing, but NC license bars commercial shipping.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: CLOUD GPUS & CALCULATOR -->
+  <section role="tabpanel" id="panel-gpus" aria-labelledby="tab-gpus" hidden="until-found">
+    <div class="panel-inner">
+      <div class="card">
+        <h2>Cloud GPU Pricing Comparison (Modal · RunPod · GCP)</h2>
+        <p class="card-desc">Per-second serverless or pod billing — $0/hr idle on Modal and Cloud Run.</p>
+        <div tabindex="0" role="region" aria-labelledby="cap-gpu" class="table-wrapper">
+          <table>
+            <caption id="cap-gpu">Cloud GPU Hardware Tiers for 2D &amp; 3D AI Pipelines</caption>
+            <thead>
+              <tr>
+                <th>GPU Tier</th>
+                <th>VRAM</th>
+                <th>Modal (Serverless)</th>
+                <th>RunPod (On-Demand / Spot)</th>
+                <th>GCP (Flex / On-Demand)</th>
+                <th>Sweet Spot</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th>RTX PRO 6000 Blackwell</th>
+                <td data-label="VRAM"><strong>96 GB</strong></td>
+                <td data-label="Modal">~$3.39/hr ($0.00094/s)</td>
+                <td data-label="RunPod"><strong>$1.40–$2.69/hr</strong> (Spot ~$0.80)</td>
+                <td data-label="GCP">Cloud Run 0.5× (48 GB) ~$1.62/hr</td>
+                <td data-label="Sweet Spot"><strong>Best overall value:</strong> Full BF16 Qwen-Image + MV-Adapter OR TRELLIS.2 1536 + Make-It-Animatable hot in VRAM.</td>
+              </tr>
+              <tr>
+                <th>NVIDIA H100 SXM5</th>
+                <td data-label="VRAM"><strong>80 GB</strong></td>
+                <td data-label="Modal">~$4.29/hr ($0.00119/s)</td>
+                <td data-label="RunPod">$3.51–$4.39/hr (Spot ~$2.00)</td>
+                <td data-label="GCP">~$5.04 Flex / ~$11 On-Demand (8× node)</td>
+                <td data-label="Sweet Spot">Fastest serverless scale-to-zero parallel fan-out on Modal (~$0.06–$0.10 per 3D asset).</td>
+              </tr>
+              <tr>
+                <th>NVIDIA H200 SXM</th>
+                <td data-label="VRAM"><strong>141 GB</strong></td>
+                <td data-label="Modal">~$4.99/hr ($0.00139/s)</td>
+                <td data-label="RunPod">$4.59–$5.29/hr (Spot ~$3.59)</td>
+                <td data-label="GCP">~$5.30 Flex / ~$10.60 On-Demand (8×)</td>
+                <td data-label="Sweet Spot">All-in-one hot container: 2D + Multi-View + 3D + Auto-Rig in VRAM with zero swapping.</td>
+              </tr>
+              <tr>
+                <th>NVIDIA B200 SXM</th>
+                <td data-label="VRAM"><strong>180+ GB</strong></td>
+                <td data-label="Modal">~$6.25–$7.49/hr</td>
+                <td data-label="RunPod">$6.79–$8.99/hr (Spot ~$5.98)</td>
+                <td data-label="GCP">~$8.06 Flex / ~$11.25+ On-Demand (8×)</td>
+                <td data-label="Sweet Spot">Massive parallel batch sweeps &amp; custom LoRA/fine-tuning.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Interactive Game Pack Cost Estimator</h2>
+        <p class="card-desc">Adjust your asset counts to compare <strong>Hybrid (Recommended)</strong> vs. <strong>All-Commercial APIs</strong> vs. <strong>All Self-Hosted (96 GB Blackwell)</strong>.</p>
+        <div class="calc-grid">
+          <div class="calc-field">
+            <label for="c-heroes">Hero 3D Characters (Rigged) <span id="v-heroes">6</span></label>
+            <input id="c-heroes" type="range" min="0" max="40" value="6">
+          </div>
+          <div class="calc-field">
+            <label for="c-props">3D Props &amp; Environment Assets <span id="v-props">40</span></label>
+            <input id="c-props" type="range" min="0" max="200" value="40">
+          </div>
+          <div class="calc-field">
+            <label for="c-2d">2D Concept / Art Images <span id="v-2d">120</span></label>
+            <input id="c-2d" type="range" min="0" max="500" value="120">
+          </div>
+          <div class="calc-field">
+            <label for="c-icons">UI Icons / Vector SVGs <span id="v-icons">30</span></label>
+            <input id="c-icons" type="range" min="0" max="150" value="30">
+          </div>
+        </div>
+        <div class="calc-results">
+          <div class="mini-card">
+            <span class="badge b-ok">Recommended</span>
+            <div class="kpi" id="out-hybrid">$0.00</div>
+            <h3>Hybrid Stack</h3>
+            <p>Tripo3D Quad+Rig for heroes ($0.65), batched 96 GB Blackwell for props ($0.07) &amp; 2D batches ($0.01), Recraft SVG for UI ($0.07).</p>
+          </div>
+          <div class="mini-card">
+            <span class="badge b-api">Zero GPU Ops</span>
+            <div class="kpi" id="out-api">$0.00</div>
+            <h3>All-Commercial APIs</h3>
+            <p>Tripo3D heroes ($0.65), Meshy props ($0.45), Seedream 5.5 / FLUX.2 Pro 2D ($0.04), Recraft SVG ($0.07).</p>
+          </div>
+          <div class="mini-card">
+            <span class="badge b-purple">Max Control</span>
+            <div class="kpi" id="out-self">$0.00</div>
+            <h3>Self-Hosted 96 GB Blackwell</h3>
+            <p>TRELLIS.2/Pixal3D + Make-It-Animatable ($0.09/hero, $0.06/prop) + Qwen-Image/Z-Image ($0.008/img). (No native SVG.)</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: ROADMAP -->
+  <section role="tabpanel" id="panel-roadmap" aria-labelledby="tab-roadmap" hidden="until-found">
+    <div class="panel-inner">
+      <div class="card">
+        <h2>Top 5 Highest-ROI Upgrades for <code>banana-batch</code></h2>
+        <p class="card-desc">Ordered by immediate impact on playable indie game quality.</p>
+        <ol class="roadmap-list">
+          <li>
+            <strong>Add Auto-Rigging (<code>Make-It-Animatable</code> MIT + <code>Tripo Rigging API v3.0</code> $0.25/asset)</strong><br>
+            Biggest missing link today — converts our static <code>TRELLIS.2</code> / <code>Pixal3D</code> humanoids (space-hunter, kids) into playable, Mixamo-retargeted Three.js/Godot/Unity characters in seconds.
+          </li>
+          <li>
+            <strong>Add Commercial Hero 3D Engines (<code>--engine tripo</code> &amp; <code>--engine meshy</code>)</strong><br>
+            Unlocks <strong>native quad-dominant topology</strong>, paired low-poly bakes, and 8K PBR (~$0.40–$0.65/hero) whenever a hero character needs clean animation edge loops that open-weight retopo can't match yet.
+          </li>
+          <li>
+            <strong>Add <code>Seedream 5.5</code> ($0.02–$0.04, native RGBA, 10-ref) + <code>Recraft V4.1</code> (SVG) + <code>FLUX.2 Pro/Max</code></strong><br>
+            Drop-in 2D upgrades alongside Nano Banana for transparent cutouts, multi-ref character sheets, and crisp editable vector UI/HUD/icons.
+          </li>
+          <li>
+            <strong>Deploy 96 GB RTX PRO 6000 Worker (Modal / RunPod) for <code>Qwen-Image-Edit-2511</code> + <code>MV-Adapter</code> / <code>Era3D</code></strong><br>
+            Gives custom game-style LoRAs, geometrically locked 6-view turnarounds (+ normal maps), and full-BF16 batches at ~$0.005–$0.015/img — 100% Apache 2.0.
+          </li>
+          <li>
+            <strong>Add <code>PartCrafter</code> + <code>HoloPart</code> (MIT) for Swappable Gear &amp; Modular Props</strong><br>
+            Splits generated characters and props into separate watertight parts (helmets, weapons, armor plates) for swappable loot and destructible environments.
+          </li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    Generated 2027-01-01 · Cloud-Only Unconstrained 2D &amp; 3D AI Research Report for <code>banana-batch</code>
+  </footer>
+
+  <script>
+    // Theme override toggle (respects system color-scheme by default)
+    const themeBtn = document.getElementById("themeToggle");
+    themeBtn.addEventListener("click", () => {
+      const root = document.documentElement;
+      const cur = root.dataset.theme;
+      if (cur === "dark") {
+        root.dataset.theme = "light";
+      } else if (cur === "light") {
+        root.dataset.theme = "dark";
+      } else {
+        const prefersDark = matchMedia("(prefers-color-scheme: dark)").matches;
+        root.dataset.theme = prefersDark ? "light" : "dark";
+      }
+    });
+
+    // Accessible Tabs with keyboard navigation + hidden="until-found" beforematch sync
+    const tabs = [...document.querySelectorAll('[role="tab"]')];
+    const panels = [...document.querySelectorAll('[role="tabpanel"]')];
+
+    function selectTab(tab, focusTab = false) {
+      tabs.forEach((t, idx) => {
+        const active = t === tab;
+        t.setAttribute("aria-selected", String(active));
+        t.tabIndex = active ? 0 : -1;
+        const p = panels[idx];
+        if (active) {
+          p.removeAttribute("hidden");
+          p.tabIndex = 0;
+        } else {
+          p.setAttribute("hidden", "until-found");
+          p.removeAttribute("tabindex");
+        }
+      });
+      if (focusTab) tab.focus();
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+
+    tabs.forEach((tab, i) => {
+      tab.tabIndex = i === 0 ? 0 : -1;
+      tab.addEventListener("click", () => selectTab(tab));
+      tab.addEventListener("keydown", (e) => {
+        let next = null;
+        if (e.key === "ArrowRight") next = tabs[(i + 1) % tabs.length];
+        else if (e.key === "ArrowLeft") next = tabs[(i - 1 + tabs.length) % tabs.length];
+        else if (e.key === "Home") next = tabs[0];
+        else if (e.key === "End") next = tabs[tabs.length - 1];
+        if (next) {
+          e.preventDefault();
+          selectTab(next, true);
+        }
+      });
+    });
+
+    panels.forEach((panel, i) => {
+      panel.addEventListener("beforematch", () => selectTab(tabs[i]));
+    });
+
+    // Per-tab Filter Pills + Search
+    document.querySelectorAll(".filter-bar").forEach((bar) => {
+      const scope = document.getElementById(bar.dataset.scope);
+      const pills = [...bar.querySelectorAll(".pill")];
+      const search = bar.querySelector(".search-input");
+      let activeFilter = "all";
+
+      function apply() {
+        const q = (search.value || "").trim().toLowerCase();
+        scope.querySelectorAll("tbody tr").forEach((row) => {
+          const kind = row.dataset.kind || "";
+          const comm = row.dataset.comm || "";
+          let matchFilter = true;
+          if (activeFilter === "commercial-ok") matchFilter = comm === "yes";
+          else if (activeFilter === "api") matchFilter = kind === "api";
+          else if (activeFilter === "open") matchFilter = kind === "open";
+          const matchText = !q || row.textContent.toLowerCase().includes(q);
+          row.classList.toggle("filtered-out", !(matchFilter && matchText));
+        });
+      }
+
+      pills.forEach((p) => {
+        p.addEventListener("click", () => {
+          activeFilter = p.dataset.filter;
+          pills.forEach((x) => x.setAttribute("aria-pressed", String(x === p)));
+          apply();
+        });
+      });
+      search.addEventListener("input", apply);
+    });
+
+    // Interactive Cost Estimator
+    const inputs = {
+      heroes: document.getElementById("c-heroes"),
+      props: document.getElementById("c-props"),
+      imgs: document.getElementById("c-2d"),
+      icons: document.getElementById("c-icons"),
+    };
+
+    function updateCalc() {
+      const h = Number(inputs.heroes.value);
+      const p = Number(inputs.props.value);
+      const i = Number(inputs.imgs.value);
+      const u = Number(inputs.icons.value);
+      document.getElementById("v-heroes").textContent = h;
+      document.getElementById("v-props").textContent = p;
+      document.getElementById("v-2d").textContent = i;
+      document.getElementById("v-icons").textContent = u;
+
+      const hybrid = h * 0.65 + p * 0.07 + i * 0.01 + u * 0.07;
+      const allApi = h * 0.65 + p * 0.45 + i * 0.04 + u * 0.07;
+      const allSelf = h * 0.09 + p * 0.06 + i * 0.008 + u * 0.008;
+
+      document.getElementById("out-hybrid").textContent = `$${hybrid.toFixed(2)}`;
+      document.getElementById("out-api").textContent = `$${allApi.toFixed(2)}`;
+      document.getElementById("out-self").textContent = `$${allSelf.toFixed(2)}`;
+    }
+
+    Object.values(inputs).forEach((el) => el.addEventListener("input", updateCalc));
+    updateCalc();
+  </script>
+</body>
+</html>

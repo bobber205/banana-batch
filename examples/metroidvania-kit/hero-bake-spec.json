@@ -1,0 +1,35 @@
+{
+  "name": "metroidvania-hero-bake-spec",
+  "description": "Target 3D-to-2D Dead Cells-style orthographic sprite + normal-map bake spec for Titanium Stealth hero.",
+  "sourceGlb": "hero_rigged.glb",
+  "styles": {
+    "hd": {
+      "frameSize": 256,
+      "pixelize": false,
+      "outlinePx": 0
+    },
+    "pixel32": {
+      "frameSize": 128,
+      "pixelize": true,
+      "outlinePx": 1,
+      "paletteColors": 48
+    }
+  },
+  "camera": {
+    "projection": "ORTHO",
+    "facingAxis": "+X",
+    "elevationDeg": 6
+  },
+  "passes": ["albedo_rgba", "normal_tangent"],
+  "clips": [
+    { "name": "idle", "frames": 8, "fps": 10, "loop": true },
+    { "name": "run", "frames": 12, "fps": 18, "loop": true },
+    { "name": "jump_rise", "frames": 4, "fps": 14, "loop": false },
+    { "name": "fall", "frames": 4, "fps": 12, "loop": true },
+    { "name": "aim_horiz", "frames": 4, "fps": 12, "loop": false },
+    { "name": "aim_up_diag", "frames": 4, "fps": 12, "loop": false },
+    { "name": "crouch", "frames": 4, "fps": 12, "loop": false },
+    { "name": "wall_slide", "frames": 4, "fps": 10, "loop": true },
+    { "name": "hurt", "frames": 4, "fps": 14, "loop": false }
+  ]
+}

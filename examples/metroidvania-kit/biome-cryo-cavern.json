@@ -1,0 +1,34 @@
+{
+  "name": "metroidvania-cryo-cavern",
+  "description": "Layered 2D Metroidvania environment kit (Cryo-Spire Cavern) — style-locked parallax backdrops, modular platforms, and interactive props.",
+  "outDir": "out/metroidvania-cryo-cavern",
+  "model": "gemini-nano-banana-3",
+  "stylePrompt": "Rich atmospheric 2D side-scrolling Metroidvania game art (Ori and Dead Cells inspired), moody deep teal and slate-blue subterranean alien ice cavern with subtle solar-orange bioluminescent energy conduits, crisp hand-painted brushwork with clean silhouette readability, side-view orthographic perspective, no text, no UI, no characters.",
+  "items": [
+    {
+      "name": "anchor_biome_master",
+      "aspectRatio": "16:9",
+      "prompt": "Master style concept sheet for an alien cryo-cavern Metroidvania room: dark weathered titanium alien ruins embedded in frosted blue crystal rock, distant glowing shafts of cold cyan light, subtle warm solar-orange reactor vents in the midground, high contrast foreground ledge silhouette."
+    },
+    {
+      "name": "bg_far_cavern",
+      "aspectRatio": "16:9",
+      "prompt": "Far background parallax layer for a 2D Metroidvania: vast subterranean alien ice cavern with colossal distant monolith spires, soft atmospheric blue-teal mist, low-contrast silhouette depth, horizontally tileable composition, no foreground ground or platforms."
+    },
+    {
+      "name": "bg_mid_ruins",
+      "aspectRatio": "16:9",
+      "prompt": "Midground parallax layer for a 2D Metroidvania on solid #FF00FF magenta background: ancient weathered titanium alien arches, broken aqueduct pipes, icicles, and faint glowing orange conduits, clean edges for alpha keying, side orthographic view."
+    },
+    {
+      "name": "tiles_platform_modular",
+      "aspectRatio": "1:1",
+      "prompt": "Modular 2D platformer tileset sheet on solid #FF00FF magenta background: crisp side-view alien titanium deck floor tiles, frosted crystal rock wall blocks, beveled corner ledges, and a 45-degree sloped metal ramp, evenly spaced grid with clear separation."
+    },
+    {
+      "name": "props_interactive_sheet",
+      "aspectRatio": "16:9",
+      "prompt": "2D Metroidvania interactive prop sheet on solid #FF00FF magenta background, 4 clearly separated items in a row: (1) glowing orange alien save-station pedestal, (2) armored blast door with cyan energy seal, (3) translucent glowing crystal cluster, (4) metallic wall energy conduit."
+    }
+  ]
+}
